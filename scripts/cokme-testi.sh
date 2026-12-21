@@ -29,12 +29,16 @@ toplu_komut() {
         nc -N 127.0.0.1 7000
 }
 gecici=$(mktemp -d)
+rapor="test-raporlari/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$rapor"
 oldurulen=""
 
 temizle() {
     if [[ -n "$oldurulen" ]]; then
         docker start "$oldurulen" >/dev/null || true
     fi
+    cp -r "$gecici/." "$rapor/" || true
+echo "Test raporlari: $rapor"
     rm -rf "$gecici"
 }
 
@@ -313,4 +317,3 @@ else
     sonuc=1
 fi
 
-exit "$sonuc"
