@@ -172,78 +172,145 @@ t2() {
     
 
 t3() {
-    local id cevap hedef i
+    local id hedef i j
     local hata=0
-    local yuk_pid
     local baslangic=$((ILK_ID+N))
+    local es=4
+    local pid
+    local aktif
+    local -a pidler=()
 
     hedef=$(dugum_sec) || return 1
     [[ -n "$hedef" ]] || return 1
 
     : > "$gecici/ok-idler"
 
-    echo "T3: ADD yuku baslatiliyor..."
+    echo "T3: Eszamanli ADD yuku baslatiliyor..."
 
-    (
-        for ((i=0; i<N; i++)); do
-            id=$((baslangic+i))
-            cevap=$(komut "ADD $id Test kaydi $id") || cevap="HATA"
+    for ((j=0; j<es; j++)); do
+        (
+            {
+                for ((i=j; i<N; i+=es)); do
+                    id=$((baslangic+i))
+                    printf 'ADD %s Test kaydi %s\n' "$id" "$id"
+                    sleep 0.1
+                done
+                printf 'QUIT\n'
+            } | toplu_komut > "$gecici/t3-add-$j"
+        ) &
 
-            if [[ "$cevap" == "OK" ]]; then
-                echo "$id" >> "$gecici/ok-idler"
-            fi
-        done
-    ) &
+        pidler+=("$!")
+    done
 
-    yuk_pid=$!
+    sleep 1
 
-    sleep 2
+    aktif=0
 
-    if ! kill -0 "$yuk_pid" 2>/dev/null; then
-        wait "$yuk_pid" || true
+    for pid in "${pidler[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            aktif=1
+        fi
+    done
+
+    if [[ "$aktif" -eq 0 ]]; then
         echo "Yuk cok erken bitti."
         return 1
     fi
 
+    echo "T3: Dugum olduruluyor..."
+
     docker kill -s KILL "$hedef" >/dev/null || return 1
     oldurulen=$hedef
+
     sleep 8
 
     docker start "$hedef" >/dev/null || return 1
     oldurulen=""
 
-    wait "$yuk_pid" || return 1
+    for pid in "${pidler[@]}"; do
+        wait "$pid" || hata=1
+    done
+
     dugum_bekle "$hedef" || return 1
 
+    for ((j=0; j<es; j++)); do
+        awk -v ilk="$baslangic" -v j="$j" -v es="$es" -v n="$N" '
+            $0 == "BYE" { bye++; next }
+            {
+                i = j + (NR-1)*es
+                if (i >= n) {
+                    hata=1
+                    next
+                }
+                if ($0 == "OK")
+                    printf "%d\n", ilk+i
+                else if ($0 !~ /^ERROR/)
+                    hata=1
+            }
+            END {
+                beklenen = int((n+es-1-j)/es)
+                exit !(NR == beklenen+1 && bye == 1 && hata == 0)
+            }
+        ' "$gecici/t3-add-$j" >> "$gecici/ok-idler" || hata=1
+    done
+
+    [[ "$hata" -eq 0 ]] || return 1
     [[ -s "$gecici/ok-idler" ]] || return 1
 
-    while read -r id; do
-        cevap=$(komut "GET $id") || cevap="HATA"
+    echo "Basarili ADD sayisi: $(wc -l < "$gecici/ok-idler")"
 
-        if [[ "$cevap" != "TEXT Test kaydi $id" ]]; then
-            echo "Okunamayan ID: $id"
-            hata=$((hata+1))
-        fi
-    done < "$gecici/ok-idler"
+    {
+        while read -r id; do
+            printf 'GET %s\n' "$id"
+        done < "$gecici/ok-idler"
 
-    [[ "$hata" -eq 0 ]]
+        printf 'QUIT\n'
+    } | toplu_komut > "$gecici/t3-get" || return 1
+
+    awk '
+        NR == FNR {
+            idler[FNR]=$1
+            n=FNR
+            next
+        }
+        FNR <= n {
+            if ($0 != "TEXT Test kaydi " idler[FNR]) {
+                printf "Okunamayan ID: %s\n", idler[FNR]
+                hata++
+            }
+            next
+        }
+        FNR == n+1 && $0 == "BYE" {
+            bye=1
+            next
+        }
+        { hata++ }
+        END {
+            printf "GET hata sayisi: %d\n", hata
+            exit !(FNR == n+1 && bye == 1 && hata == 0)
+        }
+    ' "$gecici/ok-idler" "$gecici/t3-get"
 }
+sonuc=0
 
 if t2; then
     echo "T2: GECTI"
 else
     echo "T2: KALDI"
+    sonuc=1
 fi
 
 if [[ -n "$oldurulen" ]]; then
-    docker start "$oldurulen" >/dev/null
+    docker start "$oldurulen" >/dev/null || exit 1
+    dugum_bekle "$oldurulen" || exit 1
     oldurulen=""
-    sleep 8
 fi
 
 if t3; then
     echo "T3: GECTI"
 else
     echo "T3: KALDI"
+    sonuc=1
 fi
 
+exit "$sonuc"
