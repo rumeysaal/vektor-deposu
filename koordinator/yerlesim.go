@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors" // New
-	"fmt"
-	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
+	"vektordeposu/kumepb"
 	"vektordeposu/vektor" // Sonuc
 )
 
@@ -75,9 +74,13 @@ var (
 // Düğümlerin listesi ve onlara gRPC istemcisi kume.go'dadır:
 // kume.CanliUyeler(), kume.Uye(id), kume.Istemci(id).
 
-// ★★★ BURADAN SONRASI SİZİN YAZACAĞINIZ KISIMDIR (Görev B: shard koordinasyonu) ★★★
+// 6.1: Shard numarasi ve katalog kaydi.
+const shardSayisi = 256
+
+func shardID(id uint64) uint64 { return id % shardSayisi }
 
 type katalogKayit struct {
+	Shard    uint64   `json:"shard"`
 	ID       uint64   `json:"id"`
 	Dugumler []uint32 `json:"dugumler"`
 }
@@ -87,10 +90,11 @@ type ShardYerlesim struct {
 	kopya int    // R
 	veri  string // katalog.log'un klasörü
 
-	mu       sync.RWMutex
-	katalog  map[uint64][]uint32
-	logYolu  string
-	logDosya *os.File
+	mu            sync.RWMutex
+	katalog       map[uint64][]uint32
+	shardHaritasi map[uint64][]uint32
+	logYolu       string
+	logDosya      *os.File
 
 	kilitMu sync.Mutex
 	idKilit map[uint64]*sync.Mutex
@@ -113,12 +117,13 @@ func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, erro
 
 	yol := filepath.Join(veri, "katalog.log")
 	y := &ShardYerlesim{
-		kume:    kume,
-		kopya:   kopya,
-		veri:    veri,
-		logYolu: yol,
-		katalog: make(map[uint64][]uint32),
-		idKilit: make(map[uint64]*sync.Mutex),
+		kume:          kume,
+		kopya:         kopya,
+		veri:          veri,
+		logYolu:       yol,
+		katalog:       make(map[uint64][]uint32),
+		shardHaritasi: make(map[uint64][]uint32),
+		idKilit:       make(map[uint64]*sync.Mutex),
 	}
 
 	if err := y.katalogYukle(); err != nil {
@@ -153,6 +158,7 @@ func (y *ShardYerlesim) katalogYukle() error {
 			continue
 		}
 		y.katalog[rec.ID] = append([]uint32(nil), rec.Dugumler...)
+		y.shardHaritasi[shardID(rec.ID)] = append([]uint32(nil), rec.Dugumler...)
 	}
 	return tarayici.Err()
 }
@@ -186,9 +192,9 @@ func (y *ShardYerlesim) adayDugumler(id uint64) []uint32 {
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
-	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%d", id)
-	baslangic := int(h.Sum64() % uint64(len(ids)))
+	// Sabit shard numarasi, sirali canli uyeler uzerinde donusumlu dagitilir.
+	// Uyelik degisirse yeni kayitlar yeni listeyi kullanir; eski kayitlar katalogdan okunur.
+	baslangic := int(shardID(id) % uint64(len(ids)))
 
 	sirali := make([]uint32, len(ids))
 	for i := 0; i < len(ids); i++ {
@@ -235,7 +241,6 @@ func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []b
 			defer cancel()
 
 			istemci, err := y.kume.Istemci(dID)
-			_ = istemci
 			if err != nil {
 				sonucCh <- yazimSonuc{ok: false}
 				return
@@ -245,10 +250,11 @@ func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []b
 				return
 			}
 
-			// TODO: kume.go'daki Kaydet RPC çağrısını bağla
-			_ = reqCtx
-			_ = metin
-			_ = v
+			_, err = istemci.Kaydet(reqCtx, &kumepb.KaydetIstek{Id: id, Metin: metin, Vektor: v})
+			if err != nil {
+				sonucCh <- yazimSonuc{dugumID: dID, ok: false}
+				return
+			}
 			sonucCh <- yazimSonuc{dugumID: dID, ok: true}
 		}(dugumID)
 	}
@@ -306,6 +312,7 @@ func (y *ShardYerlesim) katalogaEkleVeFsync(id uint64, dugumler []uint32) error 
 
 	rec := katalogKayit{
 		ID:       id,
+		Shard:    shardID(id),
 		Dugumler: append([]uint32(nil), dugumler...),
 	}
 	satir, err := json.Marshal(rec)
@@ -322,6 +329,7 @@ func (y *ShardYerlesim) katalogaEkleVeFsync(id uint64, dugumler []uint32) error 
 	}
 
 	y.katalog[id] = append([]uint32(nil), dugumler...)
+	y.shardHaritasi[shardID(id)] = append([]uint32(nil), dugumler...)
 	return nil
 }
 
@@ -361,9 +369,12 @@ func (y *ShardYerlesim) Getir(ctx context.Context, id uint64) (string, error) {
 			cancel()
 			continue
 		}
-		_ = reqCtx
-		_ = istemci
+		g, err := istemci.Getir(reqCtx, &kumepb.GetirIstek{Id: id})
 		cancel()
+		if err != nil || g == nil || !g.Bulundu {
+			continue
+		}
+		return g.Metin, nil
 	}
 
 	return "", ErrErisilemez
@@ -399,10 +410,16 @@ func (y *ShardYerlesim) Sor(ctx context.Context, v []byte, k int) ([]vektor.Sonu
 				sonucCh <- dugumSonuc{ok: false}
 				return
 			}
-			_ = reqCtx
-			_ = istemci
-			_ = v
-			sonucCh <- dugumSonuc{ok: true}
+			a, err := istemci.Ara(reqCtx, &kumepb.AraIstek{Vektor: v, K: uint32(k)})
+			if err != nil || a == nil {
+				sonucCh <- dugumSonuc{ok: false}
+				return
+			}
+			var sonuclar []vektor.Sonuc
+			for _, s := range a.Sonuclar {
+				sonuclar = append(sonuclar, vektor.Sonuc{ID: s.Id, Skor: s.Skor, Metin: s.Metin})
+			}
+			sonucCh <- dugumSonuc{ok: true, sonuclar: sonuclar}
 		}(u.ID)
 	}
 
@@ -434,6 +451,7 @@ func (y *ShardYerlesim) Sor(ctx context.Context, v []byte, k int) ([]vektor.Sonu
 		birlesik = append(birlesik, item)
 	}
 
+	sort.Slice(birlesik, func(i, j int) bool { return birlesik[i].ID < birlesik[j].ID })
 	return vektor.EnIyiK(birlesik, k), cevapVeren, sorgulanan, nil
 }
 
