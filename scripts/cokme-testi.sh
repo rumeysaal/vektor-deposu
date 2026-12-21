@@ -24,7 +24,10 @@ komut() {
     docker compose exec -T koordinator \
         bash /kod/scripts/sor.sh "$1"
 }
-
+toplu_komut() {
+    docker compose exec -T koordinator \
+        nc -N 127.0.0.1 7000
+}
 gecici=$(mktemp -d)
 oldurulen=""
 
@@ -89,15 +92,47 @@ t2() {
 
     echo "T2: Kayitlar ekleniyor..."
 
+    {
+    {
     for ((i=0; i<N; i++)); do
         id=$((ILK_ID+i))
-        cevap=$(komut "ADD $id Test kaydi $id") || return 1
-
-        if [[ "$cevap" != "OK" ]]; then
-            echo "ADD hatasi: $id $cevap"
-            return 1
-        fi
+        printf 'GET %s\n' "$id"
     done
+    printf 'QUIT\n'
+} | toplu_komut > "$gecici/t2-get" || return 1
+
+if ! awk -v ilk="$ILK_ID" -v n="$N" '
+    NR <= n {
+        id = ilk + NR - 1
+        if ($0 != "TEXT Test kaydi " id) {
+            printf "Okunamayan ID: %d\n", id
+            hata++
+        }
+        next
+    }
+    NR == n+1 && $0 == "BYE" { next }
+    { hata++ }
+    END {
+        printf "GET hata sayisi: %d\n", hata
+        exit !(NR == n+1 && hata == 0)
+    }
+' "$gecici/t2-get"; then
+    hata=$((hata+1))
+fi
+} | toplu_komut > "$gecici/t2-add" || return 1
+
+if ! awk -v n="$N" '
+    $0 == "OK" { ok++; next }
+    $0 == "BYE" { bye++; next }
+    { hata++ }
+    END {
+        printf "Basarili ADD: %d/%d\n", ok, n
+        exit !(ok == n && bye == 1 && hata == 0)
+    }
+' "$gecici/t2-add"; then
+    echo "T2: ADD hatasi"
+    return 1
+fi
 
     for ((i=1; i<=20; i++)); do
         ask_sonuc "$i" > "$gecici/once-$i" || return 1
