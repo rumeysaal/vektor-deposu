@@ -87,52 +87,31 @@ ask_sonuc() {
 }
 
 t2() {
-    local id cevap hedef i
+    local id hedef i
     local hata=0
 
     echo "T2: Kayitlar ekleniyor..."
 
     {
-    {
-    for ((i=0; i<N; i++)); do
-        id=$((ILK_ID+i))
-        printf 'GET %s\n' "$id"
-    done
-    printf 'QUIT\n'
-} | toplu_komut > "$gecici/t2-get" || return 1
+        for ((i=0; i<N; i++)); do
+            id=$((ILK_ID+i))
+            printf 'ADD %s Test kaydi %s\n' "$id" "$id"
+        done
+        printf 'QUIT\n'
+    } | toplu_komut > "$gecici/t2-add" || return 1
 
-if ! awk -v ilk="$ILK_ID" -v n="$N" '
-    NR <= n {
-        id = ilk + NR - 1
-        if ($0 != "TEXT Test kaydi " id) {
-            printf "Okunamayan ID: %d\n", id
-            hata++
+    if ! awk -v n="$N" '
+        $0 == "OK" { ok++; next }
+        $0 == "BYE" { bye++; next }
+        { hata++ }
+        END {
+            printf "Basarili ADD: %d/%d\n", ok, n
+            exit !(ok == n && bye == 1 && hata == 0)
         }
-        next
-    }
-    NR == n+1 && $0 == "BYE" { next }
-    { hata++ }
-    END {
-        printf "GET hata sayisi: %d\n", hata
-        exit !(NR == n+1 && hata == 0)
-    }
-' "$gecici/t2-get"; then
-    hata=$((hata+1))
-fi
-} | toplu_komut > "$gecici/t2-add" || return 1
-
-if ! awk -v n="$N" '
-    $0 == "OK" { ok++; next }
-    $0 == "BYE" { bye++; next }
-    { hata++ }
-    END {
-        printf "Basarili ADD: %d/%d\n", ok, n
-        exit !(ok == n && bye == 1 && hata == 0)
-    }
-' "$gecici/t2-add"; then
-    echo "T2: ADD hatasi"
-    return 1
-fi
+    ' "$gecici/t2-add"; then
+        echo "T2: ADD hatasi"
+        return 1
+    fi
 
     for ((i=1; i<=20; i++)); do
         ask_sonuc "$i" > "$gecici/once-$i" || return 1
@@ -145,15 +124,35 @@ fi
     oldurulen=$hedef
     sleep 8
 
-    for ((i=0; i<N; i++)); do
-        id=$((ILK_ID+i))
-        cevap=$(komut "GET $id") || cevap="HATA"
+    {
+        for ((i=0; i<N; i++)); do
+            id=$((ILK_ID+i))
+            printf 'GET %s\n' "$id"
+        done
+        printf 'QUIT\n'
+    } | toplu_komut > "$gecici/t2-get" || return 1
 
-        if [[ "$cevap" != "TEXT Test kaydi $id" ]]; then
-            echo "Okunamayan ID: $id"
-            hata=$((hata+1))
-        fi
-    done
+    if ! awk -v ilk="$ILK_ID" -v n="$N" '
+        NR <= n {
+            id = ilk + NR - 1
+            if ($0 != "TEXT Test kaydi " id) {
+                printf "Okunamayan ID: %d\n", id
+                hata++
+            }
+            next
+        }
+        NR == n+1 && $0 == "BYE" {
+            bye=1
+            next
+        }
+        { hata++ }
+        END {
+            printf "GET hata sayisi: %d\n", hata
+            exit !(NR == n+1 && bye == 1 && hata == 0)
+        }
+    ' "$gecici/t2-get"; then
+        hata=$((hata+1))
+    fi
 
     for ((i=1; i<=20; i++)); do
         if ! ask_sonuc "$i" > "$gecici/sonra-$i" ||
@@ -165,10 +164,12 @@ fi
 
     docker start "$hedef" >/dev/null || return 1
     oldurulen=""
-    sleep 8
+
+    dugum_bekle "$hedef" || return 1
 
     [[ "$hata" -eq 0 ]]
 }
+    
 
 t3() {
     local id cevap hedef i
