@@ -40,11 +40,19 @@ package dugum
 // hash/crc32, sync. Hazır veritabanı kütüphanesi kullanılamaz.
 
 import (
-	"vektordeposu/vektor" // Sonuc
+	"encoding/binary"
+	"golang.org/x/sys/unix"
+	"math"
+	"os"
+	"sync"
+	"vektordeposu/vektor"
 )
 
 type DiskDepo struct {
-	klasor string
+	klasor      string
+	vektorDosya *os.File
+	mmap        []byte
+	mu          sync.RWMutex
 	// TODO: açık dosyalar, id → ofset haritası, mmap edilmiş bölge, kilitler...
 }
 
@@ -66,8 +74,41 @@ func (d *DiskDepo) Getir(id uint64) (string, bool, error) {
 }
 
 func (d *DiskDepo) Ara(sorgu []float32, k int) ([]vektor.Sonuc, error) {
-	// TODO
-	return nil, ErrYapilmadi
+	if len(sorgu) != vektor.Boyut {
+		return nil, vektor.ErrBoyut
+	}
+
+	if k <= 0 {
+		return nil, nil
+	}
+
+	d.mu.RLock()
+alan, err := vektorEsle(d.vektorDosya)
+d.mu.RUnlock()
+
+if err != nil {
+    return nil, err
+}
+
+if len(alan) > 0 {
+    defer unix.Munmap(alan)
+}
+
+sonuclar := vektorTara(alan, sorgu, k)
+
+	for i := range sonuclar {
+		metin, bulundu, err := d.Getir(sonuclar[i].ID)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if bulundu {
+			sonuclar[i].Metin = metin
+		}
+	}
+
+	return sonuclar, nil
 }
 
 func (d *DiskDepo) Sayi() int {
@@ -78,4 +119,56 @@ func (d *DiskDepo) Sayi() int {
 func (d *DiskDepo) Kapat() error {
 	// TODO: munmap, close
 	return nil
+}
+
+const vektorKayitBoyutu = 1544
+
+// Vektör dosyasını belleğe eşler.
+func vektorEsle(dosya *os.File) ([]byte, error) {
+	bilgi, err := dosya.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	boyut := bilgi.Size()
+
+	if boyut == 0 {
+		return nil, nil
+	}
+
+	return unix.Mmap(
+		int(dosya.Fd()),
+		0,
+		int(boyut),
+		unix.PROT_READ,
+		unix.MAP_SHARED,
+	)
+}
+
+func vektorTara(alan []byte, sorgu []float32, k int) []vektor.Sonuc {
+	if k <= 0 {
+		return nil
+	}
+
+	sonuclar := make([]vektor.Sonuc, 0, len(alan)/vektorKayitBoyutu)
+	var v [vektor.Boyut]float32
+
+	for offset := 0; offset+vektorKayitBoyutu <= len(alan); offset += vektorKayitBoyutu {
+		id := binary.LittleEndian.Uint64(alan[offset : offset+8])
+
+		for i := 0; i < vektor.Boyut; i++ {
+			baslangic := offset + 8 + i*4
+			bitler := binary.LittleEndian.Uint32(alan[baslangic : baslangic+4])
+			v[i] = math.Float32frombits(bitler)
+		}
+
+		skor := vektor.IcCarpim(sorgu, v[:])
+
+		sonuclar = append(sonuclar, vektor.Sonuc{
+			ID:   id,
+			Skor: skor,
+		})
+	}
+
+	return vektor.EnIyiK(sonuclar, k)
 }
