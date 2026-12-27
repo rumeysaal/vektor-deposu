@@ -295,7 +295,7 @@ Değişikliğin gerekçesi README'nize yazılmalıdır.
 - **mmap büyütme ve eşzamanlılık:** Açılışta vektör dosyasının geçerli kısmı eşlenir. Her arama, kısa süreli kilit altında o anda onaylanmış dosya boyutu için kendisine ait salt okunur `MAP_SHARED` eşlemesini alır. Açılıştaki eşleme boyutu uygunsa ilk arama onu kullanır. Dosya uzadığında sonraki arama yeni boyutu eşler; devam eden aramanın bölgesi değiştirilmez. Tarama sırasında yazma kilidi tutulmadığından `Kaydet` sona kayıt ekleyebilir. Arama bittiğinde kendi eşlemesini `munmap` ile bırakır.
 - **T5 verisi:** `cmd/t5-yukle`, tek düğüm için doğrudan dosya biçimlerine uygun bir milyon kayıt üretebilir. Doğrudan üretilen kayıtların koordinatör kataloğuna da tanıtılması gerekir. Tek düğümlü deneyde shard yerleşimi ve KOPYA=1 kullanılarak katalog bu kayıtlara uygun hazırlanmıştır.
 
-Birleşik sürümde disk deposu ve shard yerleşimi varsayılan olarak etkindir. M1 ölçüm sonuçları aşağıdadır.
+Birleşik sürümde disk deposu ve shard yerleşimi varsayılan olarak etkindir. Ölçüm sonuçları aşağıdadır.
 
 ## 10. Ölçümler
 
@@ -440,6 +440,93 @@ done
 #### Yorum
 
 Bu deneyde fsync'siz sürüm, üç tekrarın ortalama kayıt hızına göre yaklaşık 862 kat hızlıdır. `fsync` olmadan yazılar işletim sisteminin sayfa önbelleğinde kalabilir; bu nedenle ölçülen hız fiziksel diskin kalıcı yazma hızı değildir. fsync'siz denemelerin süreleri çok kısa olduğundan sonuçlar arasında belirgin değişkenlik vardır. Bu oran yalnızca bu deney koşulları için geçerlidir. Sistem çökmesi veya elektrik kesintisinde henüz kalıcı depolamaya aktarılmamış kayıtlar kaybolabileceği için fsync'siz sürüm ödevin kalıcılık şartını sağlamaz. Teslim edilen kaynak kodda her iki `Sync()` çağrısı korunmuştur. Deney sonrasında asıl repoda `git status` çıktısı temizdir.
+
+### M4 — Düğüm sayısına göre ASK 10 gecikmesi (Bonus, 27 Aralık 2026)
+
+Ölçüm: Esma Uslu (Görev B — shard koordinasyonu). Amaç, düğüm başına yaklaşık 4.000 kayıt tutularak 1, 3 ve 5 düğümlü kümelerde scatter-gather arama gecikmesini karşılaştırmaktır.
+
+| Makine bilgisi | Değer |
+|---|---|
+| İşlemci | 12th Gen Intel(R) Core(TM) i7-1255U |
+| Fiziksel disk | WD PC SN740 SDDPMQD-512G-1101, SSD, 512 GB |
+| İşletim sistemi / ortam | Windows, Docker Desktop / WSL, Ubuntu 22.04.1 LTS |
+| Linux ortamında görünen RAM | 7,6 GiB (swap 2,0 GiB) |
+
+#### Ölçüm yöntemi ve komutlar
+
+Bütün deneyler aynı bilgisayarda, disk deposu, shard yerleşimi, sahte-embedder ve **KOPYA=1** ile yapıldı. Kopya sayısı yalnızca yerel deney için geçici olarak 1'e ayarlandı; teslimin `kume.conf` dosyasındaki varsayılan KOPYA=2 değiştirilmedi. Her kümede 100 adet ASK 10 isteği tek eşzamanlı bağlantıyla gönderildi ve ölçüm üç kez tekrarlandı (toplam 900 sorgu).
+
+Kümeler ayrı Docker Compose proje adlarıyla oluşturuldu. Koordinatör önce, düğümler daha sonra başlatıldı. Aşağıdaki hazırlık komutları yeni, boş bir proje için uygulanabilir (yerel `kume.conf` içinde `KOPYA=1` ve `YERLESIM=shard` ayarlanır; deney sonunda önceki değerler geri yüklenir). Sabit portlar nedeniyle aynı anda yalnızca bir deney kümesi çalıştırılır.
+
+```bash
+# Tek düğüm için örnek hazırlık
+DEPO=disk EMBEDDER=sahte-embedder docker compose -p m4-tek-yeni up -d koordinator
+DEPO=disk EMBEDDER=sahte-embedder docker compose -p m4-tek-yeni up -d --scale dugum=1 dugum
+docker compose -p m4-tek-yeni exec koordinator bash /kod/scripts/sor.sh STATS
+docker compose -p m4-tek-yeni exec koordinator yuk ekle -n 4000 -es 8
+docker compose -p m4-tek-yeni exec koordinator bash /kod/scripts/sor.sh STATS
+# Üç kez tekrarlanan sorgu ölçümü:
+docker compose -p m4-tek-yeni exec koordinator yuk sor -n 100 -k 10
+```
+
+Üç ve beş düğümlü deneylerde aynı yöntem, sırasıyla `m4-uc-yeni` (3 düğüm, 12.000 kayıt) ve `m4-bes` (5 düğüm, 20.000 kayıt) proje adlarıyla uygulandı:
+
+```bash
+docker compose -p m4-uc-yeni exec koordinator yuk ekle -n 12000 -es 8
+docker compose -p m4-uc-yeni exec koordinator bash /kod/scripts/sor.sh STATS
+docker compose -p m4-uc-yeni exec koordinator yuk sor -n 100 -k 10
+
+docker compose -p m4-bes exec koordinator yuk ekle -n 20000 -es 8
+docker compose -p m4-bes exec koordinator bash /kod/scripts/sor.sh STATS
+docker compose -p m4-bes exec koordinator yuk sor -n 100 -k 10
+```
+
+#### Kayıt dağılımı
+
+| Düğüm sayısı | Düğüm başına kayıt | Toplam kayıt |
+|---:|---|---:|
+| 1 | 4.000 (hedef) | 4.000 (hedef) |
+| 3 | 4.031 / 3.985 / 3.984 | 12.000 |
+| 5 | 4.063 / 3.984 / 3.984 / 3.984 / 3.985 | 20.000 |
+
+Üç ve beş düğümlü kümelerde kayıt sayıları STATS çıktısıyla doğrulandı. Shard dağılımı nedeniyle düğüm başına kayıt sayıları tam eşit değil, yaklaşık eşittir (4.000 hedefine göre en büyük fark %1,575). Tek düğümlü yeniden kurulan kümenin yükleme sonrası STATS çıktısı bu rapor için ayrıca kaydedilmedi; 4.000 kayıt deney hedefidir. İlk hatalı denemelerde düğümler 127.0.0.1 adresini ilan ettiğinden koordinatörden erişilemiyordu; bu denemeler ölçüm tablosuna dahil edilmedi. Yeni kümelerde sorgu cevapları tüm düğümlerin katıldığını doğruladı.
+
+#### Ham ölçüm sonuçları
+
+Her satır 100 ASK isteğinin ölçümünü göstermektedir. Gecikmeler milisaniye (ms) cinsindendir.
+
+| Düğüm | Tekrar | Ort. gecikme (ms) | p50 (ms) | p95 (ms) | p99 (ms) | ASK/sn | Tam düğüm katılımlı cevap |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 1 | 3,22 | 3,10 | 3,96 | 4,59 | 309,9 | 100 (1/1) |
+| 1 | 2 | 3,14 | 3,01 | 3,83 | 4,29 | 318,2 | 100 (1/1) |
+| 1 | 3 | 3,16 | 3,07 | 3,86 | 4,20 | 315,4 | 100 (1/1) |
+| 3 | 1 | 4,93 | 4,59 | 6,01 | 27,51 | 202,4 | 100 (3/3) |
+| 3 | 2 | 4,56 | 4,57 | 4,98 | 5,49 | 218,7 | 100 (3/3) |
+| 3 | 3 | 4,48 | 4,40 | 5,26 | 7,17 | 222,8 | 100 (3/3) |
+| 5 | 1 | 5,54 | 5,31 | 6,99 | 8,95 | 180,4 | 100 (5/5) |
+| 5 | 2 | 5,26 | 5,20 | 5,76 | 5,99 | 189,9 | 100 (5/5) |
+| 5 | 3 | 5,97 | 5,58 | 7,54 | 8,92 | 167,3 | 100 (5/5) |
+
+**Üç tekrarın aritmetik ortalaması:**
+
+| Düğüm sayısı | Toplam kayıt (deney hedefi) | Ortalama ASK gecikmesi (ms) | Ortalama ASK/sn | Tam düğüm katılımlı cevap |
+|---:|---:|---:|---:|---|
+| 1 | 4.000 | **3,17** | 314,5 | 300/300 |
+| 3 | 12.000 | **4,66** | 214,6 | 300/300 |
+| 5 | 20.000 | **5,59** | 179,2 | 300/300 |
+
+```text
+Ortalama ASK gecikmesi (ms)
+1 düğüm  | █████████████       3,17
+3 düğüm  | ███████████████████ 4,66
+5 düğüm  | ██████████████████████ 5,59
+```
+
+#### Yorum
+
+Scatter-gather yaklaşımında koordinatör sorguyu canlı düğümlere paralel gönderir, düğümlerin yerel sonuçlarını toplar ve birleştirerek en iyi 10 sonucu seçer. Birleştirme, ağ iletişimi ve en yavaş düğümün yanıtını bekleme ek maliyet yaratabilir.
+
+Ölçülen ortalama gecikme 1 düğümde 3,17 ms, 3 düğümde 4,66 ms, 5 düğümde 5,59 ms'dir. Üç düğümden beş düğüme geçildiğinde doğrulanan toplam kayıt sayısı %66,7 artmasına rağmen gecikme yaklaşık %20 artmıştır. Tek düğümden beş düğüme geçişte hedef veri miktarı beş katına çıkarken gecikme yaklaşık 1,76 katına çıkmıştır. Tüm geçerli sorgularda bütün düğümler cevap vermiştir. Bu sonuçlar, veri miktarıyla doğrusal artmayan gecikme beklentisiyle uyumludur. Ancak deneyde seri arama karşılaştırması yapılmadığından paralelliğin sağladığı hızlanma doğrudan ölçülmemiştir. Ayrıca düğümler aynı fiziksel makinenin kaynaklarını paylaşmaktadır; sonuçlar ayrı fiziksel makinelerdeki ölçeklenmeyi kanıtlamaz. Tam düğüm katılımı, tek başına sonuç sıralamasının doğruluğunu da kanıtlamaz.
 
 ## 11. Test sonuçları
 
