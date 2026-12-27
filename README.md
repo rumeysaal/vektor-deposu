@@ -700,3 +700,157 @@ bash scripts/sor.sh "ASK 10 T5 kaydi 12345" 127.0.0.1 17000
 | Ortalama | **0,727** | 10 sonuç |
 
 **Sonuç: BAŞARILI.** Üç sorgunun tamamı 2 saniyenin altında ve aynı 10 sonucu döndürdü. Ölçümden önce arama yapılarak önbellek ısıtıldı; önbelleğin doluluk oranı ayrıca ölçülmedi. Süre istemci tarafından ölçülen uçtan uca sorgu süresidir. T5 için doğrudan veri üretimi kullanılmıştır; bu deney bir milyon kaydın ADD üzerinden eklenmesi veya gerçek embedding modelinin anlamsal doğruluğunun testi değildir.
+
+
+### T6 — Dört fiziksel makinede T1 + T2 provası (27 Aralık 2026)
+
+**Sonuç: GECTI (grup provası).** Dört grup üyesi kendi bilgisayarından aynı yerel ağdaki tek kümeye katıldı. Beş depolama düğümü, disk deposu, shard yerleşimi, `KOPYA=2` ve deterministik `sahte-embedder` kullanıldı. Gerçek dil modeli bu testte çalıştırılmadı. Docker Compose için ayrı `t6` proje adı ve ayrı portlar kullanılarak önceki testlerin verileri korundu.
+
+#### Makine ve düğüm dağılımı
+
+| Fiziksel makine | Ortam | Yerel IP | Görev |
+|---|---|---|---|
+| A (Semiha) | Windows / Ubuntu WSL2, Docker | 192.168.1.9 | Koordinatör, düğüm 1 ve düğüm 2 |
+| B | Windows / Ubuntu WSL2, Docker | 192.168.1.6 | Düğüm 3 |
+| C | Windows / Ubuntu WSL2, Docker | 192.168.1.3 | Düğüm 4 |
+| D | Windows / PowerShell, Docker | 192.168.1.4 | Düğüm 5 |
+
+IP adresleri prova anındaki yerel ağ adresleridir; laboratuvarda güncel IP adresleri kullanılmalıdır.
+
+#### Kurulum komutları
+
+A makinesinde koordinatör:
+
+```bash
+docker compose -p t6 build koordinator
+docker compose -p t6 run -d --no-deps --name t6-koordinator \
+  -p 192.168.1.9:27000:7000 -p 192.168.1.9:27001:7001 \
+  -e EMBEDDER=sahte-embedder -e URETICI= -e KOPYA=2 -e YERLESIM=shard koordinator
+docker logs t6-koordinator
+```
+
+Her makinede düğüm imajı derlendi (`docker compose -p t6 build dugum`). Ardından her satır belirtilen makinede çalıştırıldı (PowerShell dahil):
+
+```bash
+# A — düğüm 1 ve 2
+docker compose -p t6 run -d --no-deps --name t6-dugum-1 -p 192.168.1.9:27101:7100 dugum dugum -ad dugum-1 -koordinator t6-koordinator:7001 -dinle 0.0.0.0:7100 -ilan 192.168.1.9:27101 -veri /veri/dugum-1 -depo disk
+docker compose -p t6 run -d --no-deps --name t6-dugum-2 -p 192.168.1.9:27102:7100 dugum dugum -ad dugum-2 -koordinator t6-koordinator:7001 -dinle 0.0.0.0:7100 -ilan 192.168.1.9:27102 -veri /veri/dugum-2 -depo disk
+# B — düğüm 3
+docker compose -p t6 run -d --no-deps --name t6-dugum-3 -p 192.168.1.6:27101:7100 dugum dugum -ad dugum-3 -koordinator 192.168.1.9:27001 -dinle 0.0.0.0:7100 -ilan 192.168.1.6:27101 -veri /veri/dugum-3 -depo disk
+# C — düğüm 4
+docker compose -p t6 run -d --no-deps --name t6-dugum-4 -p 192.168.1.3:27101:7100 dugum dugum -ad dugum-4 -koordinator 192.168.1.9:27001 -dinle 0.0.0.0:7100 -ilan 192.168.1.3:27101 -veri /veri/dugum-4 -depo disk
+# D — düğüm 5
+docker compose -p t6 run -d --no-deps --name t6-dugum-5 -p 192.168.1.4:27101:7100 dugum dugum -ad dugum-5 -koordinator 192.168.1.9:27001 -dinle 0.0.0.0:7100 -ilan 192.168.1.4:27101 -veri /veri/dugum-5 -depo disk
+```
+
+#### T1 aşaması — Yükleme ve dağılım
+
+A makinesinde, beş düğüm canlı ve küme boşken:
+
+```bash
+T6_DIR=$(mktemp -d "$HOME/t6-test.XXXXXX")
+awk 'BEGIN {
+  for(i=1000000;i<1010000;i++)
+    printf "ADD %d Test kaydi %d\n",i,i
+  print "QUIT"
+}' | docker exec -i t6-koordinator nc -N 127.0.0.1 7000 > "$T6_DIR/add.txt"
+sort "$T6_DIR/add.txt" | uniq -c
+docker exec t6-koordinator bash /kod/scripts/sor.sh STATS | tee "$T6_DIR/stats-once.txt"
+```
+
+10.000 ADD isteğinin tamamı `OK` döndürdü.
+
+```text
+DUGUM 1 192.168.1.9:27101 CANLI 4024
+DUGUM 2 192.168.1.9:27102 CANLI 4023
+DUGUM 3 192.168.1.6:27101 CANLI 3984
+DUGUM 4 192.168.1.3:27101 CANLI 3984
+DUGUM 5 192.168.1.4:27101 CANLI 3985
+TOPLAM 10000
+```
+
+| Düğüm | Fiziksel kayıt | 4.000 ortalamadan sapma |
+|---|---:|---:|
+| 1 | 4.024 | +%0,60 |
+| 2 | 4.023 | +%0,575 |
+| 3 | 3.984 | -%0,40 |
+| 4 | 3.984 | -%0,40 |
+| 5 | 3.985 | -%0,375 |
+| Toplam | 20.000 | |
+
+Beklenen fiziksel kayıt sayısı 10.000 × 2 = 20.000, düğüm başına ortalama 4.000'dir. Beş düğüm de kabul edilen 3.200–4.800 aralığındadır. STATS çıktısındaki TOPLAM mantıksal kayıt sayısıdır; düğüm sayaçlarının toplamı fiziksel kopya sayısıdır.
+
+#### T2 aşaması — Düğüm kaybı, GET ve ASK doğrulaması
+
+Çökme öncesinde A makinesinde 20 sabit sorgunun yanıtı kaydedildi:
+
+```bash
+for i in $(seq 1 20); do
+  docker exec t6-koordinator bash /kod/scripts/sor.sh "ASK 10 Test kaydi $i" > "$T6_DIR/once-$i.txt" || break
+done
+```
+
+B makinesinde düğüm 3 zorla sonlandırıldı:
+
+```bash
+docker kill -s KILL t6-dugum-3
+```
+
+A makinesinde STATS ile düğüm 3'ün `OLU`, diğer dört düğümün `CANLI` olduğu doğrulandı. TOPLAM 10.000 olarak kaldı. Ölü düğümün sayaç değeri son bildirilen değer olup o anda erişilebilir olduğunu göstermez.
+
+10.000 GET yanıtı, beklenen metinler ve sıralamayla bayt düzeyinde karşılaştırıldı:
+
+```bash
+awk 'BEGIN {
+  for(i=1000000;i<1010000;i++)
+    printf "GET %d\n",i
+  print "QUIT"
+}' | docker exec -i t6-koordinator nc -N 127.0.0.1 7000 > "$T6_DIR/get.txt"
+awk 'BEGIN {
+  for(i=1000000;i<1010000;i++)
+    printf "TEXT Test kaydi %d\n",i
+  print "BYE"
+}' > "$T6_DIR/beklenen-get.txt"
+if cmp -s "$T6_DIR/get.txt" "$T6_DIR/beklenen-get.txt"; then
+  echo "GET TESTI GECTI: 10000/10000 kayit dogru"
+else
+  echo "GET TESTI KALDI"
+fi
+```
+
+Çıktı: `GET TESTI GECTI: 10000/10000 kayit dogru`.
+
+Düğüm 3 hâlâ kapalıyken aynı 20 sorgu gönderildi ve her sorgunun 10 sonuç satırı karşılaştırıldı:
+
+```bash
+for i in $(seq 1 20); do
+  docker exec t6-koordinator bash /kod/scripts/sor.sh "ASK 10 Test kaydi $i" > "$T6_DIR/sonra-$i.txt"
+done
+for i in $(seq 1 20); do
+  if [ "$(wc -l < "$T6_DIR/once-$i.txt")" -eq 11 ] &&
+     [ "$(wc -l < "$T6_DIR/sonra-$i.txt")" -eq 11 ] &&
+     diff -q <(tail -n +2 "$T6_DIR/once-$i.txt") <(tail -n +2 "$T6_DIR/sonra-$i.txt") > /dev/null; then
+    echo "Sorgu $i: GECTI"
+  else
+    echo "Sorgu $i: KALDI"
+  fi
+done
+```
+
+20 sorgunun tamamı `GECTI` sonucunu verdi. İlk RESULTS satırı, cevap veren düğüm sayısı farklı olabileceğinden karşılaştırmaya dahil edilmedi; kalan on satırdaki ID, skor, metin ve sıralama birebir eşleşti.
+
+#### Düğümü geri getirme ve sonuç
+
+B makinesinde `docker start t6-dugum-3` çalıştırıldı. A makinesinden alınan son STATS çıktısı ilk dağılımla birebir aynıydı: beş düğüm de CANLI, düğüm 3 tekrar 3.984 kayıt bildirdi, toplam mantıksal kayıt sayısı 10.000 olarak kaldı.
+
+| Kontrol | Sonuç |
+|---|---|
+| Fiziksel makine ve düğüm sayısı | 4 makine, 5 düğüm |
+| ADD istekleri | 10.000/10.000 OK |
+| Fiziksel kayıt dağılımı | 20.000 kopya; 5/5 düğüm aralıkta |
+| Düğüm 3 SIGKILL sonrası | OLU, diğer 4 düğüm CANLI |
+| Çökme sonrası GET | 10.000/10.000 doğru |
+| Çökme sonrası ASK | 20/20 aynı sonuç |
+| Yeniden başlatma | 5/5 CANLI, ilk kayıt sayaçları korundu |
+
+**Yorum:** R=2 kopyalama, dengeli shard dağıtımı, alternatif kopyadan GET ve scatter-gather araması sayesinde tek düğüm kaybında test edilen verilerin erişilebilirliği ve sorgu sonuçları korundu. Düğümün yeniden başlatılınca aynı kayıt sayısıyla katılması disk tabanlı kurtarma ile uyumludur. Bu bir grup provasıdır; öğretmenin resmî laboratuvar demosunun veya ayrıca paylaşılacağı belirtilen referans ID listeleriyle doğrulamanın yerine geçmez. Gerçek modelle uçtan uca çalışma ayrı bir senaryoda gösterilecektir.
