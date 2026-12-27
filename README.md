@@ -297,6 +297,42 @@ Değişikliğin gerekçesi README'nize yazılmalıdır.
 
 Birleşik sürümde disk deposu ve shard yerleşimi varsayılan olarak etkindir. Test ve ölçüm sonuçları aşağıdadır.
 
+### 9.1 Shard koordinasyonu tasarım kararları (Görev B)
+
+**Geliştirici: Esma Sultan Uslu.** Kaynak dosya: [koordinator/yerlesim.go](koordinator/yerlesim.go).
+
+#### Shard sayısı ve eşleme
+
+Sistemde 256 mantıksal shard kullanılır (`shardSayisi = 256`). Her kaydın shard numarası `id % 256` işlemiyle deterministik olarak hesaplanır. Sabit shard sayısı, fiziksel düğüm sayısından bağımsız bir mantıksal bölümleme ve basit, tekrar hesaplanabilir bir eşleme sağlar. 256 sayısı bir tasarım tercihidir; farklı shard sayılarıyla karşılaştırmalı optimizasyon ölçümü yapılmamıştır.
+
+#### Düğüm atama stratejisi
+
+`adayDugumler()` fonksiyonu canlı düğümleri ID değerlerine göre sıralar. Başlangıç konumu, shard numarasının canlı düğüm sayısına göre modu alınarak belirlenir. Kayıt için bu konumdan itibaren döngüsel olarak R farklı düğüm seçilir ve `Kaydet` istekleri paralel gönderilir (her RPC için 3 saniye zaman aşımı).
+
+Örneğin beş canlı düğüm (ID 1–5) ve R=2 durumunda shard 0 için öncelikli düğümler 1 ve 2, shard 1 için 2 ve 3, shard 4 için 5 ve 1'dir. Başarısız yazımda sıradaki aday denenir; yeterli onay yoksa `ErrYetersizKopya` döndürülür.
+
+Küme üyeliği değişirse yeni kayıtlar güncel canlı düğüm listesine göre yerleştirilir. Eski kayıtların gerçek kopya konumları ID bazındaki katalogda korunur. `shardHaritasi` her shard için son kaydedilen düğüm listesini tutar; üyelik değişimi veya yedek aday kullanımı nedeniyle bir shard içindeki bütün kayıtların aynı düğümlerde olması garanti edilmez. Okuma için esas kaynak ID bazındaki katalogdur. Mevcut kayıtların otomatik yeniden dağıtılması veya kayıp kopyaların otomatik tamamlanması uygulanmamıştır.
+
+#### Kalıcı katalog ve koordinatör kurtarma
+
+`katalog.log` dosyasında her kayıt, shard numarası, kayıt ID'si ve başarılı yazma onayı alınan düğümlerin ID'lerini içeren bir JSON satırı olarak tutulur. Örnek:
+
+```json
+{"shard":0,"id":256,"dugumler":[1,2]}
+```
+
+R farklı düğümden yazma onayı geldikten sonra `katalogaEkleVeFsync()` ile kayıt dosyanın sonuna eklenir ve `fsync` (`os.File.Sync()`) başarılı olduktan sonra bellek içindeki katalog güncellenir. Böylece başarılı ADD yanıtı katalog yazımı tamamlandıktan sonra verilir. Koordinatör yeniden başladığında `katalogYukle()` dosyadan geçerli JSON satırlarını okuyarak katalog ve shard haritasını yeniden kurar. Katalogda bulunmayan ID'ler GET ve ASK sonuçlarında gösterilmez.
+
+#### Eşzamanlılık ve sorgulama
+
+Aynı ID'ye yapılan eşzamanlı ADD işlemleri ID bazlı mutex ile sıralanır; katalogdaki bir ID için `ErrVar` döndürülür. Katalog erişimlerinde `sync.RWMutex` kullanılır.
+
+GET işleminde katalogdaki canlı kopyalar öncelikli olmak üzere düğümler sırayla denenir (her RPC için 1 saniye zaman aşımı). ASK işleminde scatter-gather yaklaşımıyla bütün canlı düğümlere paralel sorgu gönderilir (her RPC için 2 saniye zaman aşımı). Gelen sonuçlar birleştirilir, aynı ID'nin kopyaları tekilleştirilir, katalogda bulunmayan kayıtlar elenir ve birleştirilmiş sonuçlar arasından en iyi k tanesi döndürülür.
+
+#### Yük dengesi doğrulaması
+
+T6 grup provasında R=2, 5 düğüm ve 10.000 ADD ile toplam 20.000 fiziksel kopya oluşturulmuştur. Düğüm başına beklenen ortalama 4.000 kayıttır. Ölçülen dağılım 4.024, 4.023, 3.984, 3.984 ve 3.985 kayıttır. En büyük mutlak sapma %0,60'tır; bütün düğümler ödevdeki ±%20 kabul sınırını sağlamaktadır. Ayrıntılı sonuçlar T1 ve T6 bölümlerinde, gecikme ölçümleri M4 bölümünde verilmiştir.
+
 ## 10. Kabul testleri
 
 ### Test ortamı
