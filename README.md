@@ -392,8 +392,8 @@ Tüm geçerli denemelerde `RESULTS 10 1/1` alındı. ASK süresi istemciden öl�
 | İşletim sistemi / ortam | Windows, Ubuntu WSL2 (Docker kullanılmadan doğrudan Go programı) |
 | WSL'de görünen RAM | 7,6 GiB (swap 2,0 GiB) |
 | Go | 1.26.0 (linux/amd64) |
-| İşlemci modeli | Eklenecek |
-| Fiziksel disk modeli ve türü | Eklenecek |
+| İşlemci modeli | 13th Gen Intel Core i7-13620H |
+| Fiziksel disk modeli ve türü | WD PC SN740 SDDPNQD-512G-2006, SSD, 512 GB (Windows Get-PhysicalDisk) |
 
 #### Ölçüm yöntemi ve komutlar
 
