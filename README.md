@@ -1101,3 +1101,21 @@ docker exec demo-koordinator yuk soru-testi -k 10 /kod/veri/ornek-sorular.txt
 Bulunamayan dört soru, öğretmenin örnek soru dosyasında özellikle embedding modelinin zorlandığı belirtilen son dört soruyla aynıdır. Başarı sayısı ve bulunamayan sorular referansla örtüşmektedir; referansın bütün ID listeleriyle ayrı bir birebir karşılaştırma yapılmamıştır.
 
 **Yorum:** Gerçek embedder ile metinlerin dağıtık disk depolarına yerleştirilmesi, paralel arama sonuçlarının koordinatörde birleştirilmesi ve seçilen bağlamın ayrı bir fiziksel makinedeki dil modeline gönderilerek doğru doğal dil cevabına dönüştürülmesi bu örnekte uçtan uca gösterildi. 25 soruluk test arama doğruluğunu (kanıtın ilk k içinde bulunmasını) ölçer; dil modelinin 25 soruya cevap doğruluğu ölçülmemiştir. Bu prova öğretmenin örnek masalı üzerindedir; gruba özel masal ayrıca yüklenip gösterilebilir.
+
+
+## 13. İş bölümü ve grup üyelerinin katkıları
+
+Aşağıdaki tablo grubun fiilen uyguladığı iş bölümünü göstermektedir.
+
+| Grup üyesi | Görev ve sorumluluk | Ölçüm ve test katkısı |
+|---|---|---|
+| Semiha Karanfil | Görev A — Disk yazma ve kurtarma: dosya biçimleri, kalıcı yazma sırası, `fsync`, idempotent kayıt, CRC doğrulama ve `ftruncate` ile kurtarma | M2, T5 testinin yürütülmesi |
+| Rumeysa Alkan | Görev A — `mmap` ile arama, eşlemenin büyütülmesi ve eşzamanlı arama/yazma | M1, M5, T5 veri üretimi |
+| Esma Sultan Uslu | Görev B — Shard dağıtımı, sorgulama, kalıcı katalog ve koordinatör kurtarma | M4, T1 dağılım hesabı |
+| Şevval Sofuoğlu | Çökme testi scripti (`scripts/cokme-testi.sh`) ve kabul testlerinin yürütülmesi | T1–T4, M3 |
+
+### Ortak çalışmalar
+
+- **T6 çok makineli prova:** Dört üye birlikte, kendi fiziksel bilgisayarlarıyla tek bir kümeye katılarak kurulumu, 10.000 kayıt yükleme ve dağılım kontrolünü, düğüm çökmesini, GET/ASK doğrulamasını ve düğümün yeniden başlatılmasını ortak yürütmüştür.
+- **Gerçek model demosu:** Dört üye koordinatör, gerçek embedder, depolama düğümleri ve Qwen3.5-4B sunucusunu farklı makinelerde birlikte çalıştırmış; örnek masalı yükleyip ASK ve ANSWER sonuçlarını doğrulamıştır.
+- Bileşenlerin entegrasyonu ve test sonuçlarının değerlendirilmesi ortak yürütülmüştür.
