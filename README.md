@@ -381,3 +381,98 @@ Tüm geçerli denemelerde `RESULTS 10 1/1` alındı. ASK süresi istemciden öl�
 - Bu ölçümde mmap, sıcak önbellekte read yönteminden yaklaşık 3,57 kat, soğuk önbellekte yaklaşık 1,40 kat hızlıdır. mmap dosyayı sanal adres alanına eşler ve bütün dosyayı ayrı bir Go tamponuna kopyalama zorunluluğunu ortadan kaldırır; ilk erişimlerde sayfa hataları oluşabilir.
 - Minor fault, diskten sayfa getirmeden çözülebilen sayfa hatasıdır; major fault sayfanın getirilmesi için G/Ç gerektirir. read ile yapılan çekirdek içi dosya okumaları doğrudan uygulama sürecinin major fault sayısına eşit değildir. Bu nedenle major fault değerinin sıfır olması disk G/Ç yapılmadığı anlamına gelmez.
 - Soğuk read denemelerinde sıcak read'e göre daha az minor fault ve daha kısa süre gözlenmiştir. Denemeler aynı düğüm sürecinde ardışık yapıldı; Go'nun önceki büyük bellek tahsislerini yeniden kullanması, çöp toplama, deneme sırası ve Docker/Windows'un alt önbellek katmanları bu farklılığı etkileyebilir. Linux sayfa önbelleğinin %0'a düştüğü görülmüş olsa da fiziksel diskin bütün önbellek katmanlarının boşaltıldığı sonucuna varılmamıştır. Bu sonuçlardan genel olarak soğuk read'in daha hızlı olduğu çıkarılamaz.
+
+
+### M2 — Her kayıtta fsync ile ve fsync olmadan yazma (27 Aralık 2026)
+
+Ölçüm: Semiha Karanfil. Tek `DiskDepo` üzerinde 1.000 ardışık `Kaydet` çağrısı, her iki durumda üç tekrar. Her kayıtta 384 bileşenli float32 vektör ve kısa bir metin kullanıldı. Ağ, koordinatör ve embedding üretimi ölçüme dahil değildir.
+
+| Makine bilgisi | Değer |
+|---|---|
+| İşletim sistemi / ortam | Windows, Ubuntu WSL2 (Docker kullanılmadan doğrudan Go programı) |
+| WSL'de görünen RAM | 7,6 GiB (swap 2,0 GiB) |
+| Go | 1.26.0 (linux/amd64) |
+| İşlemci modeli | Eklenecek |
+| Fiziksel disk modeli ve türü | Eklenecek |
+
+#### Ölçüm yöntemi ve komutlar
+
+Asıl repo değiştirilmeden, main dalının bir kopyası geçici bir dizine çıkarıldı:
+
+```bash
+M2_DIR=$(mktemp -d "$HOME/m2-test.XXXXXX")
+mkdir -p "$M2_DIR/proje"
+git archive HEAD | tar -x -C "$M2_DIR/proje"
+mkdir -p "$M2_DIR/proje/cmd/m2-olc"
+```
+
+Geçici `cmd/m2-olc/main.go` ölçüm programı, her çalıştırmada boş bir geçici veri dizininde `AcDiskDepo` ile depoyu açtı. 1.000 kaydın `Kaydet` çağrılarının toplam süresi `time.Since` ile ölçüldü; deponun açılması ve kapatılması ölçüme dahil edilmedi. Her başarılı çağrı sayıldı, hata halinde deney durduruldu. Saniyedeki kayıt sayısı, kayıt sayısının ölçülen süreye bölünmesiyle elde edildi.
+
+Önce özgün disk kodu ile derleme ve üç tekrar yapıldı:
+
+```bash
+(cd "$M2_DIR/proje" && go build -o "$M2_DIR/fsync-var" ./cmd/m2-olc)
+for i in 1 2 3; do
+    echo "Olcum $i"
+    "$M2_DIR/fsync-var"
+done
+```
+
+Daha sonra **yalnızca geçici proje kopyasında** `dugum/disk.go` içindeki `Kaydet` fonksiyonunun metin ve vektör dosyalarına ait iki `Sync()` çağrısı kaldırıldı. Diğer kayıt mantığı değiştirilmeden aynı ölçüm tekrarlandı:
+
+```bash
+(cd "$M2_DIR/proje" && go build -o "$M2_DIR/fsync-yok" ./cmd/m2-olc)
+for i in 1 2 3; do
+    echo "Olcum $i"
+    "$M2_DIR/fsync-yok"
+done
+```
+
+#### Ham sonuçlar ve ortalamalar
+
+| Tekrar | Kayıt sayısı | fsync ile süre (sn) | fsync ile kayıt/sn | fsync olmadan süre (sn) | fsync olmadan kayıt/sn |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1.000 | 2,1333 | 468,75 | 0,0029 | 342.398,45 |
+| 2 | 1.000 | 2,0665 | 483,90 | 0,0030 | 331.109,49 |
+| 3 | 1.000 | 1,9575 | 510,85 | 0,0017 | 588.110,75 |
+| Ortalama | 1.000 | 2,0524 | 487,83 | 0,0025 | 420.539,56 |
+
+#### Yorum
+
+Bu deneyde fsync'siz sürüm, üç tekrarın ortalama kayıt hızına göre yaklaşık 862 kat hızlıdır. `fsync` olmadan yazılar işletim sisteminin sayfa önbelleğinde kalabilir; bu nedenle ölçülen hız fiziksel diskin kalıcı yazma hızı değildir. fsync'siz denemelerin süreleri çok kısa olduğundan sonuçlar arasında belirgin değişkenlik vardır. Bu oran yalnızca bu deney koşulları için geçerlidir. Sistem çökmesi veya elektrik kesintisinde henüz kalıcı depolamaya aktarılmamış kayıtlar kaybolabileceği için fsync'siz sürüm ödevin kalıcılık şartını sağlamaz. Teslim edilen kaynak kodda her iki `Sync()` çağrısı korunmuştur. Deney sonrasında asıl repoda `git status` çıktısı temizdir.
+
+## 11. Test sonuçları
+
+### T5 — Tek düğümde 1.000.000 vektörle arama (27 Aralık 2026)
+
+Ölçüm: Semiha Karanfil; M2 ile aynı WSL2 ortamında, Docker kullanılmadan. Disk deposu, shard yerleşimi, `KOPYA=1`, sahte-embedder ve tek düğüm kullanıldı. Gerçek dil modeli çalıştırılmadı.
+
+Bir milyon kayıt doğrudan `cmd/t5-yukle` ile üretildi. `ls -lh` çıktısında `metin.dat` yaklaşık 30 MB ve `vektor.dat` yaklaşık 1,5 GB olarak görüldü. Koordinatör kataloğu bu kayıtların her birini düğüm 1'e yönlendirecek biçimde hazırlandı; `wc -l` sonucu 1.000.000 satırdı. STATS ile düğümün canlı olduğu ve 1.000.000 kayıt bulunduğu kontrol edildi.
+
+#### Hazırlık ve ölçüm komutları
+
+```bash
+T5_DIR=$(mktemp -d "$HOME/t5-test.XXXXXX")
+go run ./cmd/t5-yukle -n 1000000 -klasor "$T5_DIR/dugum-1"
+mkdir -p "$T5_DIR/bin" "$T5_DIR/koordinator"
+go build -o "$T5_DIR/bin/" ./cmd/koordinator ./cmd/dugum ./cmd/sahte-embedder
+awk 'BEGIN { for(i=1; i<=1000000; i++) printf "{\"shard\":%d,\"id\":%d,\"dugumler\":[1]}\n", i%256, i }' > "$T5_DIR/koordinator/katalog.log"
+wc -l "$T5_DIR/koordinator/katalog.log"
+KOPYA=1 YERLESIM=shard VERI="$T5_DIR/koordinator" EMBEDDER="$T5_DIR/bin/sahte-embedder" URETICI="" "$T5_DIR/bin/koordinator" -istemci 127.0.0.1:17000 -kume 127.0.0.1:17001 > "$T5_DIR/koordinator.log" 2>&1 &
+"$T5_DIR/bin/dugum" -ad dugum-1 -koordinator 127.0.0.1:17001 -dinle 127.0.0.1:17101 -ilan 127.0.0.1:17101 -veri "$T5_DIR/dugum-1" -depo disk > "$T5_DIR/dugum.log" 2>&1 &
+# Düğüm canlı olana kadar beklenir.
+bash scripts/sor.sh STATS 127.0.0.1 17000
+# Isınma sorgusu:
+bash scripts/sor.sh "ASK 10 T5 kaydi 12345" 127.0.0.1 17000
+# Aşağıdaki komut üç kez çalıştırıldı:
+/usr/bin/time -f "Sure: %e saniye" bash scripts/sor.sh "ASK 10 T5 kaydi 12345" 127.0.0.1 17000
+```
+
+| Tekrar | ASK 10 süresi (sn) | Sonuç |
+|---|---:|---|
+| 1 | 0,75 | RESULTS 10 1/1 |
+| 2 | 0,72 | RESULTS 10 1/1 |
+| 3 | 0,71 | RESULTS 10 1/1 |
+| Ortalama | **0,727** | 10 sonuç |
+
+**Sonuç: BAŞARILI.** Üç sorgunun tamamı 2 saniyenin altında ve aynı 10 sonucu döndürdü. Ölçümden önce arama yapılarak önbellek ısıtıldı; önbelleğin doluluk oranı ayrıca ölçülmedi. Süre istemci tarafından ölçülen uçtan uca sorgu süresidir. T5 için doğrudan veri üretimi kullanılmıştır; bu deney bir milyon kaydın ADD üzerinden eklenmesi veya gerçek embedding modelinin anlamsal doğruluğunun testi değildir.
