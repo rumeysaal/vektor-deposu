@@ -293,6 +293,91 @@ Değişikliğin gerekçesi README'nize yazılmalıdır.
 - **Kalıcı kayıt:** Metin ve CRC başlığı yazılıp `fsync` yapılır; ardından vektör yazılıp `fsync` yapılır. Ancak iki işlem de tamamlandığında id, bellek içindeki indekse eklenir. Yinelenen id yeniden yazılmaz.
 - **Kurtarma:** Metin ve vektör dosyalarının aynı sıradaki id'leri karşılaştırılır. CRC'si geçerli metin ve tam vektör içeren ortak başlangıç korunur; yarım ya da eşleşmeyen kuyruk her iki dosyadan `ftruncate` ile kesilir. İndeks yalnızca bu ortak kayıtlardan kurulur. Böylece vektör yazılmadan önce çöken bir kayıt sonraki açılışta yeniden eklenebilir.
 - **mmap büyütme ve eşzamanlılık:** Açılışta vektör dosyasının geçerli kısmı eşlenir. Her arama, kısa süreli kilit altında o anda onaylanmış dosya boyutu için kendisine ait salt okunur `MAP_SHARED` eşlemesini alır. Açılıştaki eşleme boyutu uygunsa ilk arama onu kullanır. Dosya uzadığında sonraki arama yeni boyutu eşler; devam eden aramanın bölgesi değiştirilmez. Tarama sırasında yazma kilidi tutulmadığından `Kaydet` sona kayıt ekleyebilir. Arama bittiğinde kendi eşlemesini `munmap` ile bırakır.
-- **T5 verisi:** `cmd/t5-yukle`, tek düğüm için doğrudan dosya biçimlerine uygun bir milyon kayıt üretebilir. Bu kayıtlar koordinatör kataloğuna eklenmediğinden T5 için ayrı tek düğümlü test ortamı gerekir (örneğin hazır basit yerleşimle). T5 süreleri ve M1 ölçümleri gerçek testler gerçekleştirildikten sonra rapora eklenmelidir.
+- **T5 verisi:** `cmd/t5-yukle`, tek düğüm için doğrudan dosya biçimlerine uygun bir milyon kayıt üretebilir. Doğrudan üretilen kayıtların koordinatör kataloğuna da tanıtılması gerekir. Tek düğümlü deneyde shard yerleşimi ve KOPYA=1 kullanılarak katalog bu kayıtlara uygun hazırlanmıştır.
 
-Entegrasyon dalında disk deposu ve shard yerleşimi varsayılan olarak etkindir. Test ve ölçüm sonuçları henüz doğrulanmamıştır.
+Birleşik sürümde disk deposu ve shard yerleşimi varsayılan olarak etkindir. M1 ölçüm sonuçları aşağıdadır.
+
+## 10. Ölçümler
+
+### M1 — Tek düğümde read ve mmap karşılaştırması (27 Aralık 2026)
+
+Ölçüm: Rumeysa Alkan. Tek düğüm, `KOPYA=1`, shard yerleşimi, disk deposu ve sahte-embedder kullanıldı. 1.000.000 kayıt, 384 bileşenli vektörler, `vektor.dat` 1.544.000.000 bayt (1544 MB). STATS çıktısı: `DUGUM 1 127.0.0.1:7101 CANLI 1000000`, `TOPLAM 1000000`.
+
+| Makine bilgisi | Değer |
+|---|---|
+| İşlemci | 12th Gen Intel Core i5-12450H |
+| Disk | KXG80ZNV512G KIOXIA, SSD |
+| İşletim sistemi / ortam | Windows, Docker Desktop, WSL2 |
+| Linux çekirdeği | 6.18.58.1-microsoft-standard-WSL2 |
+| Linux ortamında görünen RAM | 7,6 GiB (swap 2,0 GiB) |
+| Go | 1.27.4 (linux/amd64) |
+
+#### Ölçüm yöntemi ve komutlar
+
+Teslim koduna dokunulmadı. Kodun salt okunur bağlandığı Docker konteynerinde `/tmp/m1-kod` altında geçici bir deney kopyası hazırlandı. Bir milyon kayıt doğrudan üretildi ve koordinatör kataloğuna her id için düğüm 1 bilgisi yazıldı. Düğümün geçici `M1Depo` adaptörü mmap için mevcut `DiskDepo.Ara` fonksiyonunu çağırdı; read için `os.ReadFile` ile bütün vektör dosyasını Go belleğine okuyup aynı `vektorTara` fonksiyonunu ve `Getir` ile metin okumayı kullandı. Her arama öncesi ve sonrası `unix.Getrusage(unix.RUSAGE_SELF, ...)` ile alınan minor/major fault sayaçlarının farkı kaydedildi. Bu sayaçlar arama süresince düğüm sürecinin bütün iş parçacıklarını kapsar.
+
+İlk denemede read, koordinatörün normal 2 saniyelik RPC zaman aşımına takıldığı için (RESULTS 0) iki yöntemin tam sürelerini karşılaştırmak amacıyla **yalnızca deney kopyasındaki** zaman aşımı 60 saniyeye çıkarıldı. Aşağıdaki 12 geçerli ölçüm bu aynı deney yapılandırmasında alındı. Teslim edilen sürümün 2 saniyelik zaman aşımı ve kaynak kodu değiştirilmedi.
+
+Hazırlık ve çalıştırmada kullanılan komutlar (geçici ölçüm adaptörü deney kopyasındadır):
+
+```bash
+docker run --rm -it -v "$PWD:/src:ro" -v t5-veri:/testveri:ro -w /src ghcr.io/omu-ceng-research/sysprog-go:latest bash
+go run -buildvcs=false ./cmd/t5-yukle -n 1000000 -klasor /tmp/m1-veri
+mkdir -p /tmp/m1-kod
+cp -r /src/{go.mod,go.sum,dugum,koordinator,vektor,kumepb,cmd,scripts,kume.conf} /tmp/m1-kod/
+cd /tmp/m1-kod
+# Geçici dugum/m1_gecici.go adaptörü bu kopyaya eklendi.
+sed -i 's/depo = d$/depo = dugum.M1Depo{DiskDepo: d}/' cmd/dugum/main.go
+mkdir -p /tmp/m1-bin /tmp/m1-katalog
+go build -buildvcs=false -o /tmp/m1-bin/ ./cmd/dugum ./cmd/koordinator ./cmd/sahte-embedder ./cmd/onbellek
+awk 'BEGIN {for(i=1;i<=1000000;i++) printf "{\"id\":%d,\"shard\":%d,\"dugumler\":[1]}\n",i,i%256}' > /tmp/m1-katalog/katalog.log
+# M1 için ölçüme özel zaman aşımı ayarı:
+sed -i 's/context.WithTimeout(ctx, 2\*time.Second)/context.WithTimeout(ctx, 60*time.Second)/' koordinator/yerlesim.go
+go build -buildvcs=false -o /tmp/m1-bin/koordinator ./cmd/koordinator
+KOPYA=1 YERLESIM=shard VERI=/tmp/m1-katalog EMBEDDER=/tmp/m1-bin/sahte-embedder URETICI= /tmp/m1-bin/koordinator -conf kume.conf > /tmp/m1-koordinator.log 2>&1 &
+/tmp/m1-bin/dugum -ad dugum-1 -koordinator 127.0.0.1:7001 -dinle 127.0.0.1:7101 -veri /tmp/m1-veri -depo disk > /tmp/m1-dugum.log 2>&1 &
+# Düğüm canlı olup 1.000.000 kayıt görünene kadar beklenir.
+bash scripts/sor.sh STATS
+```
+
+Sıcak önbellekte her tekrardan önce `cat /tmp/m1-veri/vektor.dat > /dev/null` ile dosya okundu ve `/tmp/m1-bin/onbellek durum /tmp/m1-veri/vektor.dat` ile %100 doğrulandı. Soğuk önbellekte her tekrardan önce `/tmp/m1-bin/onbellek bosalt /tmp/m1-veri/vektor.dat` ile sayfalar atıldı ve %0 doğrulandı. mmap için `rm -f /tmp/m1-read`, read için `touch /tmp/m1-read` komutuyla geçici adaptörün yöntemi seçildi. Her ölçümde aynı sorgu gönderildi:
+
+```bash
+time -p bash scripts/sor.sh "ASK 10 M1 deneme" > /tmp/m1-ask.txt
+head -n 1 /tmp/m1-ask.txt
+grep 'M1 ' /tmp/m1-dugum.log | tail -n 1
+```
+
+Tüm geçerli denemelerde `RESULTS 10 1/1` alındı. ASK süresi istemciden ölçülen gerçek süredir (`time -p` real); düğüm süresi ayrıca logdan alınmıştır.
+
+#### Ham sonuçlar
+
+| Önbellek | Yöntem | Tekrar | ASK süresi (sn) | Düğüm süresi (sn) | Minor fault | Major fault |
+|---|---|---:|---:|---:|---:|---:|
+| Sıcak | mmap | 1 | 0,76 | 0,738818 | 23983 | 0 |
+| Sıcak | mmap | 2 | 0,76 | 0,758673 | 38968 | 0 |
+| Sıcak | mmap | 3 | 0,71 | 0,707857 | 23337 | 0 |
+| Sıcak | read | 1 | 2,74 | 2,730382 | 357501 | 0 |
+| Sıcak | read | 2 | 3,69 | 3,686319 | 377447 | 0 |
+| Sıcak | read | 3 | 1,54 | 1,538015 | 1 | 0 |
+| Soğuk | mmap | 1 | 1,08 | 1,072088 | 31419 | 0 |
+| Soğuk | mmap | 2 | 0,99 | 0,990317 | 39228 | 0 |
+| Soğuk | mmap | 3 | 0,87 | 0,863667 | 24239 | 1 |
+| Soğuk | read | 1 | 1,35 | 1,345721 | 384 | 0 |
+| Soğuk | read | 2 | 1,60 | 1,597533 | 0 | 0 |
+| Soğuk | read | 3 | 1,18 | 1,182411 | 0 | 0 |
+
+**Üç tekrarın ortalaması:**
+
+| Önbellek | Yöntem | ASK süresi (sn) | Düğüm süresi (sn) | Minor fault | Major fault |
+|---|---|---:|---:|---:|---:|
+| Sıcak | mmap | 0,743 | 0,735 | 28762,67 | 0 |
+| Sıcak | read | 2,657 | 2,652 | 244983 | 0 |
+| Soğuk | mmap | 0,980 | 0,975 | 31628,67 | 0,33 |
+| Soğuk | read | 1,377 | 1,375 | 128 | 0 |
+
+#### Yorum
+
+- Bu ölçümde mmap, sıcak önbellekte read yönteminden yaklaşık 3,57 kat, soğuk önbellekte yaklaşık 1,40 kat hızlıdır. mmap dosyayı sanal adres alanına eşler ve bütün dosyayı ayrı bir Go tamponuna kopyalama zorunluluğunu ortadan kaldırır; ilk erişimlerde sayfa hataları oluşabilir.
+- Minor fault, diskten sayfa getirmeden çözülebilen sayfa hatasıdır; major fault sayfanın getirilmesi için G/Ç gerektirir. read ile yapılan çekirdek içi dosya okumaları doğrudan uygulama sürecinin major fault sayısına eşit değildir. Bu nedenle major fault değerinin sıfır olması disk G/Ç yapılmadığı anlamına gelmez.
+- Soğuk read denemelerinde sıcak read'e göre daha az minor fault ve daha kısa süre gözlenmiştir. Denemeler aynı düğüm sürecinde ardışık yapıldı; Go'nun önceki büyük bellek tahsislerini yeniden kullanması, çöp toplama, deneme sırası ve Docker/Windows'un alt önbellek katmanları bu farklılığı etkileyebilir. Linux sayfa önbelleğinin %0'a düştüğü görülmüş olsa da fiziksel diskin bütün önbellek katmanlarının boşaltıldığı sonucuna varılmamıştır. Bu sonuçlardan genel olarak soğuk read'in daha hızlı olduğu çıkarılamaz.
