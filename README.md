@@ -287,3 +287,12 @@ protoc --go_out=. --go_opt=module=vektordeposu --go-grpc_out=. --go-grpc_opt=mod
 ```
 
 Değişikliğin gerekçesi README'nize yazılmalıdır.
+
+## 9. DiskDepo tasarım kararları (Görev A)
+
+- **Kalıcı kayıt:** Metin ve CRC başlığı yazılıp `fsync` yapılır; ardından vektör yazılıp `fsync` yapılır. Ancak iki işlem de tamamlandığında id, bellek içindeki indekse eklenir. Yinelenen id yeniden yazılmaz.
+- **Kurtarma:** Metin ve vektör dosyalarının aynı sıradaki id'leri karşılaştırılır. CRC'si geçerli metin ve tam vektör içeren ortak başlangıç korunur; yarım ya da eşleşmeyen kuyruk her iki dosyadan `ftruncate` ile kesilir. İndeks yalnızca bu ortak kayıtlardan kurulur. Böylece vektör yazılmadan önce çöken bir kayıt sonraki açılışta yeniden eklenebilir.
+- **mmap büyütme ve eşzamanlılık:** Açılışta vektör dosyasının geçerli kısmı eşlenir. Her arama, kısa süreli kilit altında o anda onaylanmış dosya boyutu için kendisine ait salt okunur `MAP_SHARED` eşlemesini alır. Açılıştaki eşleme boyutu uygunsa ilk arama onu kullanır. Dosya uzadığında sonraki arama yeni boyutu eşler; devam eden aramanın bölgesi değiştirilmez. Tarama sırasında yazma kilidi tutulmadığından `Kaydet` sona kayıt ekleyebilir. Arama bittiğinde kendi eşlemesini `munmap` ile bırakır.
+- **T5 verisi:** `cmd/t5-yukle`, tek düğüm için doğrudan dosya biçimlerine uygun bir milyon kayıt üretebilir. Bu kayıtlar koordinatör kataloğuna eklenmediğinden T5 için ayrı tek düğümlü test ortamı gerekir (örneğin hazır basit yerleşimle). T5 süreleri ve M1 ölçümleri gerçek testler gerçekleştirildikten sonra rapora eklenmelidir.
+
+Entegrasyon dalında disk deposu ve shard yerleşimi varsayılan olarak etkindir. Test ve ölçüm sonuçları henüz doğrulanmamıştır.
