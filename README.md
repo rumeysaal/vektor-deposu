@@ -528,6 +528,143 @@ Scatter-gather yaklaşımında koordinatör sorguyu canlı düğümlere paralel 
 
 Ölçülen ortalama gecikme 1 düğümde 3,17 ms, 3 düğümde 4,66 ms, 5 düğümde 5,59 ms'dir. Üç düğümden beş düğüme geçildiğinde doğrulanan toplam kayıt sayısı %66,7 artmasına rağmen gecikme yaklaşık %20 artmıştır. Tek düğümden beş düğüme geçişte hedef veri miktarı beş katına çıkarken gecikme yaklaşık 1,76 katına çıkmıştır. Tüm geçerli sorgularda bütün düğümler cevap vermiştir. Bu sonuçlar, veri miktarıyla doğrusal artmayan gecikme beklentisiyle uyumludur. Ancak deneyde seri arama karşılaştırması yapılmadığından paralelliğin sağladığı hızlanma doğrudan ölçülmemiştir. Ayrıca düğümler aynı fiziksel makinenin kaynaklarını paylaşmaktadır; sonuçlar ayrı fiziksel makinelerdeki ölçeklenmeyi kanıtlamaz. Tam düğüm katılımı, tek başına sonuç sıralamasının doğruluğunu da kanıtlamaz.
 
+### M5 — Hızlı disk G/Ç ve sıfır kopya (Bonus, 27 Aralık 2026)
+
+Ölçüm: Rumeysa Alkan. M1 ile aynı bilgisayar ve Docker/WSL2 ortamı (Intel Core i5-12450H, KIOXIA SSD, Linux ortamında 7,6 GiB RAM), aynı 1.000.000 kayıtlık, 1544 MB vektör dosyası kullanıldı. Ödevdeki M5 seçeneklerinden B ve C gerçekleştirildi. Deneye özel kod ve dosyalar konteynerin geçici klasöründe kaldı; teslim koduna eklenmedi.
+
+#### M5-B — mmap aramasında MADV_SEQUENTIAL ve MADV_WILLNEED
+
+M1 deneyindeki geçici kod kopyasında, salt okunur `unix.Mmap` başarılı olduktan sonra `/tmp/m5-ipucu` dosyası varsa aşağıdaki iki ipucu birlikte verildi; çağrı hatasında eşleme bırakılarak hata döndürüldü. İpucu dosyası yoksa normal mmap yolu çalıştı.
+
+```go
+unix.Madvise(alan, unix.MADV_SEQUENTIAL)
+unix.Madvise(alan, unix.MADV_WILLNEED)
+```
+
+`MADV_SEQUENTIAL` sıralı erişim beklendiğini, `MADV_WILLNEED` ise bu sayfalara yakında ihtiyaç duyulacağını çekirdeğe bildirir. Bunlar tavsiyedir, hızlanma garantisi vermez.
+
+M1'in geçici `/tmp/m1-kod` klasöründe düğüm yeniden derlenip başlatıldı (`KOPYA=1`, sahte-embedder, disk modu, tek düğüm ve M1'in 60 saniyelik deney zaman aşımı korundu). STATS bir milyon kayıt gösterdi. read modu kapatıldı. İlk ısınma sorgusundan sonra aşağıdaki dört koşulda üçer kez aynı ASK 10 sorgusu gönderildi.
+
+```bash
+go build -buildvcs=false -o /tmp/m1-bin/dugum ./cmd/dugum
+# Önceki deney düğümü düzgünce durdurulup aynı parametrelerle yeniden başlatıldı.
+/tmp/m1-bin/dugum -ad dugum-1 -koordinator 127.0.0.1:7001 -dinle 127.0.0.1:7101 -veri /tmp/m1-veri -depo disk > /tmp/m1-dugum.log 2>&1 &
+rm -f /tmp/m1-read /tmp/m5-ipucu
+bash scripts/sor.sh "ASK 10 M5 deneme" > /dev/null
+for onbellek in SICAK SOGUK; do
+    for ipucu in YOK VAR; do
+        if [ "$ipucu" = VAR ]; then
+            touch /tmp/m5-ipucu
+        else
+            rm -f /tmp/m5-ipucu
+        fi
+        for i in 1 2 3; do
+            if [ "$onbellek" = SICAK ]; then
+                cat /tmp/m1-veri/vektor.dat > /dev/null
+                /tmp/m1-bin/onbellek durum /tmp/m1-veri/vektor.dat
+            else
+                /tmp/m1-bin/onbellek bosalt /tmp/m1-veri/vektor.dat
+            fi
+            time -p bash scripts/sor.sh "ASK 10 M5 deneme" > /tmp/m5-ask.txt
+            head -n 1 /tmp/m5-ask.txt
+            grep -q '^RESULTS 10 ' /tmp/m5-ask.txt || break 3
+            grep 'M1 mmap' /tmp/m1-dugum.log | tail -n 1
+        done
+    done
+done
+```
+
+Her sorgudan hemen önce sıcak koşulda %100, soğuk koşulda %0 Linux sayfa önbelleği doluluğu görüldü. Tüm 12 denemede `RESULTS 10 1/1` alındı. Aşağıdaki ASK süreleri uçtan uca `time -p` gerçek süreleridir.
+
+| Önbellek | İpucu | Tekrar | ASK (sn) | Düğüm (sn) | Minor fault | Major fault |
+|---|---|---:|---:|---:|---:|---:|
+| Sıcak | Yok | 1 | 0,68 | 0,679457 | 31356 | 0 |
+| Sıcak | Yok | 2 | 0,65 | 0,652568 | 31344 | 0 |
+| Sıcak | Yok | 3 | 0,71 | 0,709460 | 39213 | 0 |
+| Sıcak | Var | 1 | 0,64 | 0,641271 | 23613 | 0 |
+| Sıcak | Var | 2 | 0,62 | 0,618952 | 23627 | 0 |
+| Sıcak | Var | 3 | 0,65 | 0,651456 | 23526 | 0 |
+| Soğuk | Yok | 1 | 0,90 | 0,900131 | 23595 | 1 |
+| Soğuk | Yok | 2 | 0,82 | 0,818199 | 23603 | 1 |
+| Soğuk | Yok | 3 | 0,88 | 0,883943 | 23600 | 1 |
+| Soğuk | Var | 1 | 1,47 | 1,465679 | 23603 | 146 |
+| Soğuk | Var | 2 | 1,28 | 1,280735 | 23588 | 156 |
+| Soğuk | Var | 3 | 1,36 | 1,363744 | 23592 | 152 |
+
+**Üç tekrarın ortalaması:**
+
+| Önbellek | İpucu | ASK (sn) | Düğüm (sn) | Minor fault | Major fault |
+|---|---|---:|---:|---:|---:|
+| Sıcak | Yok | 0,680 | 0,680 | 33971 | 0 |
+| Sıcak | Var | 0,637 | 0,637 | 23588,67 | 0 |
+| Soğuk | Yok | 0,867 | 0,867 | 23599,33 | 1 |
+| Soğuk | Var | 1,370 | 1,370 | 23594,33 | 151,33 |
+
+**Yorum:** Sıcak önbellekte iki ipucu birlikte verildiğinde ortalama ASK süresi yaklaşık %6,4 kısaldı. Soğuk önbellekte ise yaklaşık %58 uzadı; major page fault ortalaması 1'den 151,33'e yükseldi. Çekirdeğin normal yeniden okuma/önceden getirme davranışı zaten etkili olabilir; açık ipuçları sayfaların getirilme ve geri kazanılma düzenini değiştirebilir, ek G/Ç beklemelerine yol açabilir. Deneyde iki ipucu birlikte kullanıldığı ve koşullar ardışık çalıştırıldığı için fark tek bir ipucuna kesin olarak bağlanamaz. Docker/WSL2 ve ana işletim sisteminin alt önbellek katmanları da sonucu etkileyebilir. Sonuç, madvise'in her durumda hızlandırmadığını göstermektedir.
+
+#### M5-C — Ham TCP'de read+write ve sendfile
+
+Aynı konteynerde iki ayrı süreç yerel TCP (`127.0.0.1:7901`) üzerinden haberleştirildi. Gönderici her seferinde 1.544.000.000 baytlık vektör dosyasını aktardı. Alıcı, alıcı diskinin yazma maliyetini ölçümden ayırmak için gelen veriyi tüketti ve okuduğu bayt sayısını göndericiye bildirdi. Gönderici bu sayının dosya boyutuna eşit olduğunu doğruladı. Bu deney kalıcı bir kopyanın diske yazılmasını veya fiziksel makineler arası ağ bant genişliğini ölçmez.
+
+Geçici `/tmp/m5-aktar.go` programında readwrite modunda 64 KiB tamponlu `f.Read` + `conn.Write` döngüsü; sendfile modunda `io.Copy(conn, f)` kullanıldı. Go'nun Linux'ta TCP soketine dosya aktarımında sendfile kullanması strace ile doğrulandı. Göndericinin aktarım süresi bağlantı kurulduktan sonra gönderme ve alıcı onayını almayı kapsar; çekirdek CPU süresi `syscall.Getrusage(syscall.RUSAGE_SELF, ...)` çağrıları arasındaki `Stime` (sistem CPU zamanı) farkıdır. Alıcı sürecinin CPU zamanı bu sayıya dahil değildir.
+
+`/tmp/m5-aktar.go` geçici ölçüm programının derlenmesi ve üçer süre/CPU ölçümünde kullanılan komutlar:
+
+```bash
+go build -buildvcs=false -o /tmp/m5-aktar /tmp/m5-aktar.go
+for yontem in readwrite sendfile; do
+    for i in 1 2 3; do
+        echo "M5-C $yontem Tekrar $i"
+        cat /tmp/m1-veri/vektor.dat > /dev/null
+        /tmp/m5-aktar al &
+        alici=$!
+        sleep 0.3
+        /tmp/m5-aktar "$yontem" /tmp/m1-veri/vektor.dat
+        wait "$alici"
+    done
+done
+```
+
+| Yöntem | Tekrar | Aktarım süresi (sn) | Gönderici çekirdek CPU (sn) | Alınan bayt |
+|---|---:|---:|---:|---:|
+| read+write | 1 | 0,6170 | 0,6261 | 1544000000 |
+| read+write | 2 | 0,5711 | 0,5859 | 1544000000 |
+| read+write | 3 | 0,5231 | 0,5282 | 1544000000 |
+| sendfile | 1 | 0,2917 | 0,0797 | 1544000000 |
+| sendfile | 2 | 0,3283 | 0,0839 | 1544000000 |
+| sendfile | 3 | 0,2990 | 0,0719 | 1544000000 |
+
+| Yöntem | Ortalama aktarım süresi (sn) | Ortalama çekirdek CPU (sn) |
+|---|---:|---:|
+| read+write | 0,5704 | 0,5801 |
+| sendfile | 0,3063 | 0,0785 |
+
+Sistem çağrısı sayımları ayrı denemelerde yapıldı (strace'in oluşturduğu ek yük nedeniyle bu denemeler yukarıdaki süre ortalamalarına katılmadı):
+
+```bash
+for yontem in readwrite sendfile; do
+    /tmp/m5-aktar al &
+    alici=$!
+    sleep 0.3
+    strace -f -c -e trace=read,write,sendfile \
+        /tmp/m5-aktar "$yontem" /tmp/m1-veri/vektor.dat
+    wait "$alici"
+done
+```
+
+| İzlenen sistem çağrısı | read+write | sendfile |
+|---|---:|---:|
+| read | 23570 | 10 |
+| write | 23561 | 1 |
+| sendfile | 0 | 3085 |
+| Toplam | 47131 | 3096 |
+| Hata döndüren çağrı | 0 | 10 (9 sendfile, 1 read) |
+
+Her iki strace denemesinde de 1.544.000.000 bayt başarıyla alındı. Hata döndüren sistem çağrılarının errno değerleri özet çıktıda bulunmadığından kesin nedeni belirlenmemiştir; aktarımın tamamlanması bu çağrıların nihai veri aktarımını engellemediğini gösterir. Sayımlar gönderici sürecindeki çalışma zamanı çağrılarını da kapsar ve yalnızca filtrelenen üç çağrıya aittir.
+
+**Yorum:** sendfile yöntemi bu deneyde yaklaşık 1,86 kat hızlıdır; çekirdek CPU süresi yaklaşık %86,5 azalmıştır. İzlenen üç sistem çağrısının toplamı 47.131'den 3.096'ya düşmüştür (yaklaşık %93,4 azalma). Normal döngüde dosya verisi çekirdekten kullanıcı tamponuna, sonra soket için yeniden çekirdeğe kopyalanırken sendfile dosya-soket aktarımında bu kullanıcı alanı ara kopyasını önler. Go'nun `io.Copy` çağrısının sendfile kullandığı 3.085 sistem çağrısıyla gözlenmiştir. Çekirdek CPU zamanı, çok iş parçacıklı süreçte duvar saati süresinden büyük olabilir. Ölçüm yerel TCP ve sıcak kaynak dosya önbelleği koşullarına aittir; ayrı makinelerdeki gerçek ağ hızına doğrudan genellenemez.
+
+
 ## 11. Test sonuçları
 
 ### T5 — Tek düğümde 1.000.000 vektörle arama (27 Aralık 2026)
