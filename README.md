@@ -296,3 +296,154 @@ Değişikliğin gerekçesi README'nize yazılmalıdır.
 - **T5 verisi:** `cmd/t5-yukle`, tek düğüm için doğrudan dosya biçimlerine uygun bir milyon kayıt üretebilir. Bu kayıtlar koordinatör kataloğuna eklenmediğinden T5 için ayrı tek düğümlü test ortamı gerekir (örneğin hazır basit yerleşimle). T5 süreleri ve M1 ölçümleri gerçek testler gerçekleştirildikten sonra rapora eklenmelidir.
 
 Entegrasyon dalında disk deposu ve shard yerleşimi varsayılan olarak etkindir. Test ve ölçüm sonuçları henüz doğrulanmamıştır.
+## 10. Kabul testleri
+
+### Test ortamı
+
+- İşletim sistemi: Windows, Docker Desktop ve WSL2
+- İşlemci: AMD Ryzen 3 3200U
+- Çekirdek sayısı: 2 fiziksel, 4 mantıksal
+- Fiziksel bellek: 4 GB RAM
+- Docker ortamı: 4 mantıksal CPU, yaklaşık 1,59 GiB bellek
+- Depo türü: disk
+- Yerleşim: shard
+- Embedder: sahte-embedder
+- Düğüm sayısı: 5
+- Kopya sayısı: R=2
+
+### T1 — Kayıt ekleme ve dengeli dağılım
+
+10.000 ADD isteğinin tamamı başarılı olmuştur.
+
+| Düğüm | Kayıt sayısı |
+|---|---:|
+| 1 | 4024 |
+| 2 | 4023 |
+| 3 | 3984 |
+| 4 | 3984 |
+| 5 | 3985 |
+| Toplam | 20000 |
+
+Benzersiz kayıt sayısı 10000, düğüm başına ortalama kayıt sayısı 4000'dir. Bütün düğümler 3200–4800 kabul aralığındadır.
+
+- Toplam süre: 245,25 saniye
+- Yazma hızı: 40,8 ADD/sn
+- Ortalama gecikme: 24,52 ms
+
+**Sonuç: GEÇTİ.**
+
+### T2 — Düğüm çökmesi
+
+Ayrı bir temiz test kümesine 10000 kayıt eklenmiş ve rastgele seçilen bir düğüm SIGKILL ile durdurulmuştur.
+
+- Başarılı ADD: 10000/10000
+- GET hata sayısı: 0
+- Eşleşen ASK sonuçları: 20/20
+- Düğümün kümeye yeniden katılması: Başarılı
+
+**Sonuç: Çökme testi GEÇTİ.**
+
+Not: T2, T1 ile aynı veri kümesi üzerinde değil, ayrı bir temiz kümede gerçekleştirilmiştir.
+
+### T3 — Yazma sırasında düğüm çökmesi
+
+Dört eşzamanlı bağlantı üzerinden ADD yükü oluşturulurken rastgele bir düğüm durdurulmuş ve yeniden başlatılmıştır.
+
+- Başarılı ADD: 10000
+- GET hata sayısı: 0
+- Düğümün kümeye yeniden katılması: Başarılı
+- Test sonundaki benzersiz kayıt sayısı: 20000
+- Toplam fiziksel kayıt sayısı: 40000
+
+Disk dosyalarının boyutlarının düğümlerdeki kayıt sayılarıyla tutarlı olduğu görülmüştür. Ayrıntılı CRC ve disk içeriği doğrulaması yapılmamıştır.
+
+**Sonuç: Çökme testi GEÇTİ.**
+
+T2 ve T3 test komutu:
+
+```bash
+bash scripts/cokme-testi.sh 10000 1000000
+```
+
+Ham test çıktıları: [T2 ve T3 raporları](test-raporlari/20261227-164014/)
+
+### T4 — Koordinatör çökmesi
+
+5000 kayıt eklendikten sonra koordinatör SIGKILL ile durdurulmuş ve yeniden başlatılmıştır.
+
+- Başarılı ADD: 5000/5000
+- Yeniden başlatma sonrası kayıt sayısı: 5000
+- Başarılı GET: 5000/5000
+- GET hata sayısı: 0
+- Yeni kayıt ekleme ve okuma: Başarılı
+
+**Sonuç: GEÇTİ.**
+
+### T5 ve T6
+
+Test sonuçları tamamlandığında eklenecektir.
+
+## 11. Performans ölçümleri
+
+### M3 — Sistem çağrılarının ölçülmesi
+
+Ölçümler tek düğümlü, R=1, disk depolu ve sahte-embedder kullanılan bir test kümesinde `strace -c -f` ile gerçekleştirilmiştir. Her ölçüm üç kez tekrarlanmıştır.
+
+#### Kaydet ölçümü
+
+Her tekrarda 1000 ADD isteği, tek eşzamanlı bağlantı üzerinden gönderilmiştir.
+
+```bash
+bash scripts/strace-dugum.sh 1 yuk ekle -n 1000 -es 1 -ilk 1000000 -tohum 1
+bash scripts/strace-dugum.sh 1 yuk ekle -n 1000 -es 1 -ilk 2000000 -tohum 1
+bash scripts/strace-dugum.sh 1 yuk ekle -n 1000 -es 1 -ilk 3000000 -tohum 1
+```
+
+| Ölçüm | Tekrar 1 | Tekrar 2 | Tekrar 3 | Ortalama |
+|---|---:|---:|---:|---:|
+| Süre (sn) | 25.03 | 19.62 | 18.05 | 20.90 |
+| ADD/sn | 39.9 | 51.0 | 55.4 | 48.77 |
+| Gecikme (ms) | 25.02 | 19.60 | 18.03 | 20.88 |
+| Sistem çağrısı | 70213 | 67817 | 67585 | 68538.33 |
+| fsync | 2000 | 2000 | 2000 | 2000 |
+| pwrite64 | 2000 | 2000 | 2000 | 2000 |
+| fsync süresi (sn) | 3.798 | 3.259 | 3.250 | 3.436 |
+
+Toplam 3000 ADD isteğinin tamamı başarılı olmuştur. Her kayıt başına iki `pwrite64` ve iki `fsync` çağrısı gözlemlenmiştir. Bu sonuç metin ve vektör dosyalarının ayrı ayrı yazılması ve senkronize edilmesiyle uyumludur.
+
+Tekrarlar arasında depo temizlenmemiştir. Bu nedenle veri miktarı artmış ve başlangıç koşulları değişmiştir.
+
+Ham çıktılar: [Tekrar 1](m3-kaydet-1.txt), [Tekrar 2](m3-kaydet-2.txt), [Tekrar 3](m3-kaydet-3.txt).
+
+#### Ara ölçümü
+
+3001 kayıt içeren aynı depo üzerinde her tekrarda 100 ASK 10 isteği gönderilmiştir.
+
+Aşağıdaki komut üç kez çalıştırılmıştır:
+
+```bash
+bash scripts/strace-dugum.sh 1 yuk sor -n 100 -k 10 -es 1 -tohum 2
+```
+
+| Ölçüm | Tekrar 1 | Tekrar 2 | Tekrar 3 | Ortalama |
+|---|---:|---:|---:|---:|
+| Süre (sn) | 1.51 | 2.19 | 1.73 | 1.81 |
+| ASK/sn | 66.4 | 45.6 | 57.7 | 56.57 |
+| Gecikme (ms) | 14.99 | 21.88 | 17.17 | 18.01 |
+| Sistem çağrısı | 5419 | 5834 | 6103 | 5785.33 |
+| mmap | 100 | 100 | 100 | 100 |
+| munmap | 100 | 100 | 100 | 100 |
+| pread64 | 1002 | 1003 | 1002 | 1002.33 |
+| fsync | 0 | 0 | 0 | 0 |
+
+Toplam 300 ASK isteğinin tamamına düğüm cevap vermiştir. Her arama için bir `mmap` ve bir `munmap` çağrısı gözlemlenmiştir. Arama sırasında `fsync` çağrısı gerçekleşmemiştir.
+
+Ham çıktılar: [Tekrar 1](m3-ara-1.txt), [Tekrar 2](m3-ara-2.txt), [Tekrar 3](m3-ara-3.txt).
+
+#### Değerlendirme
+
+Kaydet işlemlerinde kalıcı disk yazma ve senkronizasyon çağrıları, Ara işlemlerinde ise bellek eşleme çağrıları gözlemlenmiştir. Her iki işlemde de sistem çağrısı sürelerinin en büyük kısmını `futex` oluşturmuştur.
+
+Strace tarafından raporlanan sistem çağrısı süreleri iş parçacıkları üzerinden toplandığından gerçek çalışma süresinden yüksek olabilmektedir. Sistem çağrısı hata sayıları doğrudan başarısız istemci isteği sayısı olarak değerlendirilmemelidir.
+
+M3 ölçümleri tamamlanmıştır. M1 ve M2 ölçümleri ilgili sonuçlar elde edildiğinde eklenecektir.
