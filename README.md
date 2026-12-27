@@ -854,3 +854,110 @@ B makinesinde `docker start t6-dugum-3` çalıştırıldı. A makinesinden alın
 | Yeniden başlatma | 5/5 CANLI, ilk kayıt sayaçları korundu |
 
 **Yorum:** R=2 kopyalama, dengeli shard dağıtımı, alternatif kopyadan GET ve scatter-gather araması sayesinde tek düğüm kaybında test edilen verilerin erişilebilirliği ve sorgu sonuçları korundu. Düğümün yeniden başlatılınca aynı kayıt sayısıyla katılması disk tabanlı kurtarma ile uyumludur. Bu bir grup provasıdır; öğretmenin resmî laboratuvar demosunun veya ayrıca paylaşılacağı belirtilen referans ID listeleriyle doğrulamanın yerine geçmez. Gerçek modelle uçtan uca çalışma ayrı bir senaryoda gösterilecektir.
+
+
+### Gerçek embedding ve dil modeliyle uçtan uca demo (27 Aralık 2026)
+
+**Sonuç: BAŞARILI (örnek masal üzerinde grup provası).** T6'nın sentetik verilerinden ayrı bir Docker Compose projesi (`demo`) kullanıldı. Böylece `sahte-embedder` ile üretilmiş vektörler gerçek embedding modelinin vektörleriyle karıştırılmadı. Dört fiziksel bilgisayar aynı ağda çalıştı; `KOPYA=2`, `YERLESIM=shard`, `DEPO=disk`, `EMBEDDER=model-embedder` kullanıldı.
+
+#### Makine dağılımı
+
+| Makine | IP | Görev |
+|---|---|---|
+| A (Semiha) | A_IP | Koordinatör, gerçek embedder, düğüm 1 ve 2 |
+| B | B_IP | Düğüm 3 ve 4 |
+| C | C_IP | Qwen3.5-4B model sunucusu (port 8081) |
+| D | D_IP | Düğüm 5 (PowerShell) |
+
+IP sütununda ve komutlarda A_IP, B_IP, C_IP, D_IP yer tutucularıdır; çalıştırmadan önce ilgili makinenin güncel yerel adresiyle değiştirilmelidir. Gerçek ağ adresleri yeni demo bölümünde yayımlanmamıştır.
+
+C bilgisayarında önceden indirilmiş Qwen3.5-4B modeli kullanıldı. Model sunucusuna erişim koordinatör makinesinden doğrulandı. GPU kullanımı ayrıca ölçülmedi.
+
+#### Kurulum
+
+A makinesinde yeniden derleme sırasında GHCR TLS sertifika doğrulama hatası alındığından sertifika kontrolü devre dışı bırakılmadan önceden başarıyla derlenmiş koordinatör imajı etiketlendi ve kullanıldı:
+
+```bash
+docker tag vektor-deposu-koordinator:latest demo-koordinator:latest
+docker compose -p demo run -d --no-deps --pull never --name demo-koordinator \
+  -p A_IP:28000:7000 -p A_IP:28001:7001 \
+  -e EMBEDDER=model-embedder -e URETICI=http://C_IP:8081 \
+  -e KOPYA=2 -e YERLESIM=shard koordinator
+docker logs demo-koordinator
+```
+
+Koordinatör günlüğünde gerçek embedder'ın 3,3 saniyede yüklendiği ve hazır olduğu görüldü. Düğüm çalıştıran A, B ve D makinelerinde T6'da kullanılan yerel düğüm imajları `docker tag t6-dugum:latest demo-dugum:latest` ile etiketlendi. Aşağıdaki komutlar ilgili makinelerde çalıştırıldı:
+
+```bash
+# A
+docker compose -p demo run -d --no-deps --pull never --name demo-dugum-1 -p A_IP:28101:7100 dugum dugum -ad dugum-1 -koordinator demo-koordinator:7001 -dinle 0.0.0.0:7100 -ilan A_IP:28101 -veri /veri/dugum-1 -depo disk
+docker compose -p demo run -d --no-deps --pull never --name demo-dugum-2 -p A_IP:28102:7100 dugum dugum -ad dugum-2 -koordinator demo-koordinator:7001 -dinle 0.0.0.0:7100 -ilan A_IP:28102 -veri /veri/dugum-2 -depo disk
+# B
+docker compose -p demo run -d --no-deps --pull never --name demo-dugum-3 -p B_IP:28101:7100 dugum dugum -ad dugum-3 -koordinator A_IP:28001 -dinle 0.0.0.0:7100 -ilan B_IP:28101 -veri /veri/dugum-3 -depo disk
+docker compose -p demo run -d --no-deps --pull never --name demo-dugum-4 -p B_IP:28102:7100 dugum dugum -ad dugum-4 -koordinator A_IP:28001 -dinle 0.0.0.0:7100 -ilan B_IP:28102 -veri /veri/dugum-4 -depo disk
+# D (PowerShell)
+docker compose -p demo run -d --no-deps --pull never --name demo-dugum-5 -p D_IP:28101:7100 dugum dugum -ad dugum-5 -koordinator A_IP:28001 -dinle 0.0.0.0:7100 -ilan D_IP:28101 -veri /veri/dugum-5 -depo disk
+```
+
+#### Masalın yüklenmesi
+
+A makinesinde:
+
+```bash
+docker exec demo-koordinator bash /kod/scripts/sor.sh STATS
+docker exec demo-koordinator bash /kod/scripts/yukle.sh /kod/veri/ornek-masal.txt
+docker exec demo-koordinator bash /kod/scripts/sor.sh STATS
+```
+
+Başlangıçta beş düğümün tamamı CANLI ve TOPLAM 0 idi. Yükleme ve son STATS çıktısı (yerel adresler yer tutucularla gösterilmiştir):
+
+```text
+OK: 50   ERROR: 0
+Süre: 2.27 sn
+
+DUGUM 1 A_IP:28101 CANLI 20
+DUGUM 2 A_IP:28102 CANLI 20
+DUGUM 3 B_IP:28101 CANLI 20
+DUGUM 4 B_IP:28102 CANLI 20
+DUGUM 5 D_IP:28101 CANLI 20
+TOPLAM 50
+```
+
+50 mantıksal kayıt, R=2 ile 100 fiziksel kopyaya dönüştürüldü. Her düğümde 20 kayıt bulundu. 2,27 saniye tek yükleme denemesinin süresidir; üç tekrarlı bir performans ölçümü olarak raporlanmamıştır.
+
+#### Anlamsal arama ve doğal dilde cevap
+
+```bash
+docker exec demo-koordinator bash /kod/scripts/sor.sh "ASK 5 Edric Holt'un atının adı neydi?"
+docker exec demo-koordinator bash /kod/scripts/sor.sh "ANSWER 5 Edric Holt'un atının adı neydi?"
+```
+
+ASK yanıtının başlığı `RESULTS 5 5/5` idi; beş düğümün tamamı cevap verdi. Atın adını içeren kanıt ikinci sırada çıktı (id 23); doğrudan adı belirten id 7 de beşinci sırada yer aldı. Qwen3.5-4B ile ANSWER çıktısı:
+
+```text
+ANSWER Edric Holt'un atının adı Fırtına idi.
+```
+
+#### 25 soruluk referans arama testi
+
+```bash
+docker exec demo-koordinator yuk soru-testi -k 5 /kod/veri/ornek-sorular.txt
+docker exec demo-koordinator yuk soru-testi -k 10 /kod/veri/ornek-sorular.txt
+```
+
+| Ölçüt | Hazır referans sistem (`veri/ornek-sorular.txt`) | Dağıtık disk deposu |
+|---|---:|---:|
+| İlk 5 sonuçta kanıt | 21/25 | 21/25 (%84) |
+| İlk 10 sonuçta kanıt | 21/25 | 21/25 (%84) |
+
+| İlk uygun kanıtın sırası | Soru sayısı (ASK 5) |
+|---|---:|
+| 1 | 18 |
+| 2 | 1 |
+| 4 | 1 |
+| 5 | 1 |
+| Bulunamadı | 4 |
+
+Bulunamayan dört soru, öğretmenin örnek soru dosyasında özellikle embedding modelinin zorlandığı belirtilen son dört soruyla aynıdır. Başarı sayısı ve bulunamayan sorular referansla örtüşmektedir; referansın bütün ID listeleriyle ayrı bir birebir karşılaştırma yapılmamıştır.
+
+**Yorum:** Gerçek embedder ile metinlerin dağıtık disk depolarına yerleştirilmesi, paralel arama sonuçlarının koordinatörde birleştirilmesi ve seçilen bağlamın ayrı bir fiziksel makinedeki dil modeline gönderilerek doğru doğal dil cevabına dönüştürülmesi bu örnekte uçtan uca gösterildi. 25 soruluk test arama doğruluğunu (kanıtın ilk k içinde bulunmasını) ölçer; dil modelinin 25 soruya cevap doğruluğu ölçülmemiştir. Bu prova öğretmenin örnek masalı üzerindedir; gruba özel masal ayrıca yüklenip gösterilebilir.
